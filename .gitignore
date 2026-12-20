@@ -1,0 +1,4 @@
+# settings and state of your own game, written by VISE
+.data/
+*.log
+*.zip
