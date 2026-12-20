@@ -1,4 +1,4 @@
--- Slide 0.31.0 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
+-- Slide 0.35.0 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
 -- MIT licence, see slide/LICENSE.txt.
 --
 --   Run, then press Ctrl (B on a controller): you slide along the ground.
@@ -16,12 +16,15 @@ local STYLES = {
     { name = "low", dict = SET .. "var_a@low_intensity", clip = "slide_low" },
     { name = "fast", dict = SET .. "var_a@high_intensity", clip = "slide_high" },
 }
-local KEYS = { "CTRL", "LALT", "C", "X", "Z", "V", "B" }
-local PADS = { "B", "LS", "RS", "off" }
+-- Keys you can choose. Not the ones for walking, aiming and shooting, Esc, or the keys that open the VISE menu.
+local KEYS = string.split("B C E F G H I J K L M N O P Q R T U V X Y Z 0 1 2 3 4 5 6 7 8 9 F1 F2 F3 F5 F6 F7 F8 F9 F10 F11 F12 "
+    .. "SPACE SHIFT CTRL ALT TAB CAPSLOCK BACKSPACE ENTER UP DOWN LEFT RIGHT HOME END PAGEUP PAGEDOWN DELETE MMB MOUSE4 MOUSE5 "
+    .. "NUMPAD0 NUMPAD1 NUMPAD2 NUMPAD3 NUMPAD4 NUMPAD5 NUMPAD6 NUMPAD7 NUMPAD8 NUMPAD9", " ")
+local PADS = { "A", "B", "X", "Y", "LB", "RB", "LS", "RS", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT", "off" }
 local END_SPEED = 3.2 -- m/s: slower than this you get up
 local KEEP = 0.8 -- of your running speed is left at the end of a slide when you sprint on
 local RUN_OUT = 3.6 -- m/s while getting up, if you hold a direction
-local DEFAULTS: { [string]: any } = { on = true, key = "CTRL", pad = "B", need = 4.5, push = 1.15, length = 1.0, rate = 1.4, rise = 0.9, style = 1, aim = true, zoom = 1.15, arms = true, focus = true, focus_ends = true, sweep = true, sweep_power = 1, sweep_hurt = 5 }
+local DEFAULTS: { [string]: any } = { on = true, key = "CTRL", pad = "B", need = 4.5, push = 1.15, length = 1.0, rate = 1.4, rise = 0.9, style = 1, aim = true, zoom = 1.15, follow = true, arms = true, focus = true, focus_costs = true, focus_ends = true, sweep = true, sweep_power = 1, sweep_hurt = 5 }
 
 -- Held off while you slide; GUN only while the game's own aiming isn't on.
 local OFF: { number }, GUN: { number } = {}, {}
@@ -39,6 +42,15 @@ for k, v in DEFAULTS do
     cfg[k] = if type(saved) == "table" and type(saved[k]) == type(v) then saved[k] else v
 end
 cfg.style = math.clamp(math.floor(cfg.style), 1, #STYLES)
+if cfg.key == "LALT" then
+    cfg.key = "ALT"
+end
+if not table.find(KEYS, cfg.key) then
+    cfg.key = DEFAULTS.key
+end
+if not table.find(PADS, cfg.pad) then
+    cfg.pad = DEFAULTS.pad
+end
 
 -- Seconds of game time: it stands still while the game is paused and runs slower in slow motion.
 local clock = 0.0
@@ -102,6 +114,7 @@ local function bone(name: string): number
     return if h >= 0x80000000 then h - 0x100000000 else h
 end
 local L_HAND, R_HAND, SHOULDER = bone("SKEL_L_Hand"), bone("SKEL_R_Hand"), bone("SKEL_R_UpperArm")
+local L_SHOULDER = bone("SKEL_L_UpperArm")
 local HEAD, HIPS, SHINS = bone("SKEL_Head"), bone("SKEL_Pelvis"), { { bone("SKEL_L_Calf"), 6 }, { bone("SKEL_R_Calf"), 8 } }
 
 type Limb = { bone: number, part: number, goal: number, gain: number, x: number?, y: number, at: number, was: number, add: number, top: number }
@@ -116,6 +129,7 @@ type Slide = {
     heading: number?, cut: string?, why: string?, rise: number?, -- since when you get up
     shot_at: number, -- when you last held the trigger
     played: number, again: number, -- when its move was last started, and how often again
+    base: { number }, shaken: number, seen: number?, -- from when it is watched whether the push moves you (time, went, wished); stumbles cut short; when its move was first seen
     old: { dict: string, clip: string, at: number }?, -- the move before: ends once the new one covers it, or you would see the standing body through both
     aim: boolean, -- you aim or shoot now
     run: number, sprint: boolean, under: boolean, forced: any, real: number,
@@ -146,20 +160,19 @@ end
 -- The pose's clip says "no reaching with this arm" as strongly as the pose is played, and the game heeds that only at full
 -- strength: so never 1. How the hand is sent to the crosshair: 2: told for the spot the gun sits in, 64: turned like the thing.
 Arms.TRY = {
+    { name = "no pose, a hidden thing", thing = true, flags = 66 },
     { name = "pose 97 %, a hidden thing", thing = true, flags = 66, weight = 0.97 },
     { name = "pose 45 %, a hidden thing", thing = true, flags = 66, weight = 0.45 },
     { name = "pose 97 %, a spot in the world", flags = 2, world = true, weight = 0.97 },
-    { name = "no pose, a hidden thing", thing = true, flags = 66 },
 }
-Arms.GOOD = 24
-Arms.got = vise.storage.get("arms_got2")
+Arms.GOOD = 60 -- in degrees, across the barrel and half of the arm's: worse than that and another way is tried
+Arms.got = vise.storage.get("arms_got4")
 if type(Arms.got) ~= "table" then
     Arms.got = {}
 end
-Arms.turn = vise.storage.get("arms_turn")
-if type(Arms.turn) ~= "table" then
-    Arms.turn = {}
-end
+-- How a gun lies in the hand: its right, front and up side in the frame the hand is turned by. The same for all of them
+-- (measured with two guns, 20 Dec; the barrel is the model's right side).
+Arms.TURN = { 1, 0, 0, 0, 0, -1, 0, 1, 0 }
 Arms.MODEL = vise.mm3_64("prop_am_breezeblock_01a")
 Arms.NOBODY = string.rep("\0", 16)
 
@@ -303,7 +316,60 @@ end
 
 -- The view opens a little while you slide: a camera that copies the game's own each frame, only wider. The game blends to
 -- it and back.
-local View: any = { cam = nil, on = false, off_at = 0 }
+local View: any = { BODY = { { bone("SKEL_Pelvis"), 0.2 }, { bone("SKEL_L_Foot"), 0.1 }, { bone("SKEL_R_Foot"), 0.1 } }, cam = nil, on = false, off_at = 0, back = 0, down = 0, x = 0, y = 0, z = 0 }
+
+-- Where the picture is taken from: the game's own camera, or a little behind and below it.
+function View.eye(): (any, number, number)
+    local x, y, z = call("CAMERA::GET_GAMEPLAY_CAM_COORD", "->v3")
+    if type(x) == "number" and View.on then
+        return x + View.x, y + View.y, z + View.z
+    end
+    return x, y, z
+end
+
+-- The game's camera stays where it is for someone standing, so lying on the ground you were cut off by the lower edge
+-- (20 Dec). It goes down and back just as far as it takes to see all of you, and not into a wall.
+function View.follow(ped: string, dt: number, want: boolean)
+    local x, y, z = call("CAMERA::GET_GAMEPLAY_CAM_COORD", "->v3")
+    local rx, _, rz = call("CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", 2)
+    local fov = call("CAMERA::GET_GAMEPLAY_CAM_FOV", "->f32")
+    if type(x) ~= "number" or type(rx) ~= "number" or type(fov) ~= "number" then
+        return
+    end
+    if math.abs(rx) > 1.6 or math.abs(rz) > 6.4 then
+        rx, rz = math.rad(rx), math.rad(rz)
+    end
+    local fx, fy, fz = -math.sin(rz) * math.cos(rx), math.cos(rz) * math.cos(rx), math.sin(rx)
+    local ux, uy, uz = math.sin(rz) * math.sin(rx), -math.cos(rz) * math.sin(rx), math.cos(rx)
+    local back, down = 0, 0
+    if want and cfg.follow then
+        local edge = 0.8 * math.tan(math.rad(fov) / 2) * cfg.zoom -- the lowest place in the picture for you, a metre away
+        for _, b in View.BODY do
+            local px, py, pz = call("PED::GET_PED_BONE_COORDS", "h,i32,v3->v3", ped, b[1], 0.0, 0.0, 0.0)
+            if type(px) == "number" and (px ~= 0 or py ~= 0) then
+                px, py, pz = px - x, py - y, pz - z - b[2]
+                local low = -(px * ux + py * uy + pz * uz) - edge * (px * fx + py * fy + pz * fz) -- so far below that place
+                local d = math.clamp(low * 0.5 / math.max(uz, 0.3), 0, 0.45)
+                down = math.max(down, d)
+                back = math.max(back, math.clamp((low - d * uz) / edge, 0, 1.2))
+            end
+        end
+    end
+    View.back += (back - View.back) * (1 - math.exp(-dt * (if back > View.back then 9 else 5)))
+    View.down += (down - View.down) * (1 - math.exp(-dt * (if down > View.down then 9 else 5)))
+    local sx, sy, sz = -fx * View.back, -fy * View.back, -fz * View.back - View.down
+    local far = math.sqrt(sx * sx + sy * sy + sz * sz)
+    if far > 0.02 then
+        local more = (far + 0.25) / far
+        local hx, hy, hz = probe(x, y, z, x + sx * more, y + sy * more, z + sz * more, ped)
+        if hx then
+            local k = math.clamp((math.sqrt((hx - x) ^ 2 + (hy - y) ^ 2 + (hz - z) ^ 2) - 0.25) / far, 0, 1)
+            sx, sy, sz = sx * k, sy * k, sz * k
+        end
+    end
+    View.x, View.y, View.z = sx, sy, sz
+    View.most = math.max(View.most or 0, far)
+end
 
 function View.copy(wide: number)
     local x, y, z = call("CAMERA::GET_GAMEPLAY_CAM_COORD", "->v3")
@@ -313,6 +379,7 @@ function View.copy(wide: number)
         return false
     end
     fov = math.deg(2 * math.atan(math.tan(math.rad(fov) / 2) * wide))
+    x, y, z = x + View.x, y + View.y, z + View.z
     if not View.cam then
         local cam = call("CAMERA::CREATE_CAMERA_WITH_PARAMS", "u32,v3,v3,f32,b,i32->i32", vise.joaat("DEFAULT_SCRIPTED_CAMERA"), x, y, z, rx, ry, rz, fov, true, 2)
         if type(cam) ~= "number" or cam <= 0 then
@@ -337,6 +404,7 @@ function View.drop()
         call("CAMERA::DESTROY_CAM", "i32,b->", View.cam, false)
     end
     View.cam, View.on = nil, false
+    View.back, View.down, View.x, View.y, View.z = 0, 0, 0, 0, 0
 end
 
 function View.step(want: boolean)
@@ -424,7 +492,7 @@ Gun.AUTOMATIC = {
 
 -- Where the middle of the screen points to: the first thing there behind you, or 150 m away.
 function Gun.spot(ped: string): (number?, number, number)
-    local x, y, z = call("CAMERA::GET_GAMEPLAY_CAM_COORD", "->v3")
+    local x, y, z = View.eye()
     local tx, ty, tz = Gun.target()
     if not tx or type(x) ~= "number" then
         return nil, 0, 0
@@ -483,7 +551,7 @@ end
 
 -- A place on the line you aim along, far away.
 function Gun.target(): (number?, number, number)
-    local x, y, z = call("CAMERA::GET_GAMEPLAY_CAM_COORD", "->v3")
+    local x, y, z = View.eye()
     local rx, _, rz = call("CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", 2)
     if type(x) ~= "number" or type(rx) ~= "number" then
         return nil, 0, 0
@@ -503,6 +571,12 @@ end
 -- shoulder to the crosshair. Where to is told from your own body, so that it keeps up with you at 8 m/s.
 function Arms.stop(ped: string, out: number)
     if Arms.on then
+        local o = Arms.on
+        if o.n >= 5 then
+            local c = o.seen_from or { 0, 0, 0 }
+            detail(string.format("slide: the gun arm, %d pictures: hand %.2f m from where it was sent (%.2f at worst), gun %.0f degrees off; the crosshair from your chest: right %.2f, front %.2f, up %.2f",
+                o.n, o.miss, o.worst, o.off, c[1], c[2], c[3]))
+        end
         if not Arms.on.bare then
             anim("stop", ped, Arms.on.dict, Arms.CLIP, out)
         end
@@ -510,24 +584,32 @@ function Arms.stop(ped: string, out: number)
     end
 end
 
--- The hidden thing turned so that your gun, which lies in its frame like Arms.turn says, points along dx, dy, dz, upright.
-function Arms.aim_thing(h: string, gun: number, dx: number, dy: number, dz: number)
+-- The hidden thing turned so that your gun, which lies in its frame like Arms.TURN says, points along dx, dy, dz, upright.
+function Arms.aim_thing(h: string, dx: number, dy: number, dz: number)
     local flat = math.max(math.sqrt(dx * dx + dy * dy), 0.05)
     local ux, uy, uz = -dx * dz / flat, -dy * dz / flat, flat -- up, square to the barrel
     local n = math.sqrt(ux * ux + uy * uy + uz * uz)
     ux, uy, uz = ux / n, uy / n, uz / n
     local fx, fy, fz = uy * dz - uz * dy, uz * dx - ux * dz, ux * dy - uy * dx
-    local t = Arms.turn[tostring(gun)]
-    if type(t) == "table" and #t == 9 then -- t: the gun's right, front and up side in the thing's frame
-        local function axis(i: number): (number, number, number)
-            return dx * t[i] + fx * t[3 + i] + ux * t[6 + i], dy * t[i] + fy * t[3 + i] + uy * t[6 + i], dz * t[i] + fz * t[3 + i] + uz * t[6 + i]
-        end
-        local ax, ay, az = axis(1)
-        local bx, by, bz = axis(2)
-        local cx, cy, cz = axis(3)
-        dx, dy, dz, fx, fy, fz, ux, uy, uz = ax, ay, az, bx, by, bz, cx, cy, cz
+    local t = Arms.TURN
+    local function axis(i: number): (number, number, number)
+        return dx * t[i] + fx * t[3 + i] + ux * t[6 + i], dy * t[i] + fy * t[3 + i] + uy * t[6 + i], dz * t[i] + fz * t[3 + i] + uz * t[6 + i]
     end
-    call("ENTITY::SET_ENTITY_ROTATION", "h,v3,i32,b->", h, math.deg(math.asin(math.clamp(fz, -1, 1))), math.deg(math.atan2(-dz, uz)), math.deg(math.atan2(-fx, fy)), 2, false)
+    local ax, ay, az = axis(1)
+    local bx, by, bz = axis(2)
+    local cx, cy, cz = axis(3)
+    dx, dy, dz, fx, fy, fz, ux, uy, uz = ax, ay, az, bx, by, bz, cx, cy, cz
+    -- In radians (read in the game 20 Dec: 0x141B3AEA0). With degrees it pointed anywhere, and the hand with it.
+    local pitch, roll, yaw = math.asin(math.clamp(fz, -1, 1)), math.atan2(-dz, uz), math.atan2(-fx, fy)
+    if math.sqrt(fx * fx + fy * fy) < 0.001 then -- straight up (a gun held upright): then only the two together are known
+        roll, yaw = 0, math.atan2(dy, dx)
+    end
+    call("ENTITY::SET_ENTITY_ROTATION", "h,v3,i32,b->", h, pitch, roll, yaw, 2, false)
+    local is = if Arms.checked then nil else Arms.axes(h)
+    if is then
+        Arms.checked = true
+        detail(string.format("slide: the hidden thing is turned %.0f degrees off", math.deg(math.acos(math.clamp(is[1] * dx + is[2] * dy + is[3] * dz, -1, 1)))))
+    end
 end
 
 function Arms.axes(h: string): { number }?
@@ -539,66 +621,89 @@ function Arms.axes(h: string): { number }?
     return { ax, ay, az, bx, by, bz, ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx }
 end
 
--- How your gun lies in the thing's frame, taken once the hand holds it still and the arm is where it was sent. The gun is seen as
--- the last picture showed it, so the thing (was) is too. sx..: your shoulder, dx..: the way to the crosshair.
-function Arms.learn(ped: string, m: any, sx: number, sy: number, sz: number, dx: number, dy: number, dz: number)
+-- How well it went in the last picture: how far the hand is from where it was sent, and how far off the gun points.
+function Arms.check(ped: string)
     local o = Arms.on
-    if not o or o.learned or not Arms.was or not Arms.TRY[o.try].thing then
+    if not o or now() - o.at < 0.2 or not Arms.goal or not Arms.dir then
         return
     end
-    local h = call("WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX", "h,i32->h", ped, 0)
-    local g = if h and vise.native.handle_valid(h) then Arms.axes(h) else nil
     local rx, ry, rz = bone_at(ped, R_HAND)
-    if not g or not rx then
-        return
+    local _, across = Arms.gun(ped, Arms.dir[1], Arms.dir[2], Arms.dir[3])
+    if rx then
+        local n = o.n + 1
+        local miss = math.sqrt((rx - Arms.goal[1]) ^ 2 + (ry - Arms.goal[2]) ^ 2 + (rz - Arms.goal[3]) ^ 2)
+        o.n, o.miss, o.off = n, o.miss + (miss - o.miss) / n, o.off + (across - o.off) / n
+        o.worst = math.max(o.worst, miss)
     end
-    local ax, ay, az = rx - sx, ry - sy, rz - sz
-    local off = math.deg(math.acos(math.clamp((ax * dx + ay * dy + az * dz) / math.max(math.sqrt(ax * ax + ay * ay + az * az), 0.01), -1, 1)))
-    local key = tostring(o.gun)
-    local t: { number }, was, diff = {}, Arms.was, 0
-    for i = 0, 2 do
-        for k = 0, 2 do
-            local v = g[i * 3 + 1] * was[k * 3 + 1] + g[i * 3 + 2] * was[k * 3 + 2] + g[i * 3 + 3] * was[k * 3 + 3]
-            t[i * 3 + k + 1] = math.floor(v * 10000 + 0.5) / 10000
-            diff = math.max(diff, if o.lies then math.abs(v - o.lies[i * 3 + k + 1]) else 9)
-        end
+end
+
+-- The slide has you on one side, your chest turned away from where you are going. A straight line from the shoulder to the
+-- crosshair can run right through your own body then. So this looks at it from your chest: the gun points as far that way as
+-- an arm can, and the hand stays in front of you. dx, dy, dz: where to; reach: how far out. Returns the direction, then the
+-- hand, seen from the shoulder.
+function Arms.around(ped: string, sx: number, sy: number, sz: number, dx: number, dy: number, dz: number, reach: number, low: boolean): (number, number, number, number, number, number)
+    local lx, ly, lz = bone_at(ped, L_SHOULDER)
+    local hx, hy, hz = bone_at(ped, HIPS)
+    local plain = not lx or not hx
+    local rx, ry, rz, ux, uy, uz = 0, 0, 0, 0, 0, 0
+    if not plain then
+        rx, ry, rz = sx - lx, sy - ly, sz - lz -- your right
+        local n = math.sqrt(rx * rx + ry * ry + rz * rz)
+        rx, ry, rz = rx / math.max(n, 0.01), ry / math.max(n, 0.01), rz / math.max(n, 0.01)
+        ux, uy, uz = (sx + lx) / 2 - hx, (sy + ly) / 2 - hy, (sz + lz) / 2 - hz -- up along your back
+        local k = ux * rx + uy * ry + uz * rz
+        ux, uy, uz = ux - k * rx, uy - k * ry, uz - k * rz
+        local m = math.sqrt(ux * ux + uy * uy + uz * uz)
+        ux, uy, uz = ux / math.max(m, 0.01), uy / math.max(m, 0.01), uz / math.max(m, 0.01)
+        plain = n < 0.05 or m < 0.05
     end
-    o.lies = t
-    o.still = if diff < 0.03 and off < 25 then (o.still or 0) + 1 else 0
-    if o.still < 3 then
-        return
+    if plain then
+        return dx, dy, dz, dx * reach, dy * reach, dz * reach
     end
-    o.learned = true
-    local right = math.deg(math.acos(math.clamp(g[1] * dx + g[2] * dy + g[3] * dz, -1, 1)))
-    if Arms.turn[key] and right < 12 then
-        return -- still right
+    local fx, fy, fz = uy * rz - uz * ry, uz * rx - ux * rz, ux * ry - uy * rx -- out of your chest
+    local r, f, u = dx * rx + dy * ry + dz * rz, dx * fx + dy * fy + dz * fz, dx * ux + dy * uy + dz * uz
+    if Arms.on then
+        Arms.on.seen_from = { r, f, u }
     end
-    detail(string.format("slide: your gun lies in the hand's frame: right %.2f %.2f %.2f, front %.2f %.2f %.2f, up %.2f %.2f %.2f (%s, after %.2f s, it was %.0f degrees off)",
-        t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], if Arms.turn[key] then "again" else "new", now() - o.at, right))
-    Arms.turn[key] = t
-    vise.storage.set("arms_turn", Arms.turn)
-    o.fresh = now() -- what was measured so far was without it
-    m.k, m.hips, m.hands, m.point, m.along, m.across = 0, 0, 0, 0, 0, 0
+    f = math.max(f, if low then 0.5 * math.abs(r) else -0.3 * math.abs(r))
+    local n = math.sqrt(r * r + f * f + u * u)
+    if n < 0.3 then
+        r, f, u, n = 0, 1, 0, 1 -- straight behind your back: straight out then
+    end
+    r, f, u = r / n, f / n, u / n
+    local gr, gf, gu = math.max(r * reach, -0.2), f * reach, u * reach
+    gf = math.max(gf, 0.3 * math.clamp(-gr / 0.1, 0, 1), if low then 0.2 else 0) -- across your chest: in front of it, the elbow bent
+    return r * rx + f * fx + u * ux, r * ry + f * fy + u * uy, r * rz + f * fz + u * uz,
+        gr * rx + gf * fx + gu * ux, gr * ry + gf * fy + gu * uy, gr * rz + gf * fz + gu * uz
 end
 
 -- The right hand (4) to a place in the world, the gun along dx, dy, dz; the two times are in ms.
 function Arms.hand(ped: string, x: number, y: number, z: number, dx: number, dy: number, dz: number)
     local t = Arms.TRY[Arms.on.try]
-    Arms.was = nil
     if t.world then
         call("PED::SET_IK_TARGET", "h,i32,h,i32,v3,i32,i32,i32->", ped, 4, Arms.NOBODY, -1, x, y, z, t.flags, 100, 200)
         return
     end
-    Arms.was = Arms.axes(Arms.thing)
-    Arms.aim_thing(Arms.thing, Arms.on.gun, dx, dy, dz)
+    Arms.aim_thing(Arms.thing, dx, dy, dz)
     local ox, oy, oz = call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS", "h,v3->v3", Arms.thing, x, y, z)
     if type(ox) == "number" then
         call("PED::SET_IK_TARGET", "h,i32,h,i32,v3,i32,i32,i32->", ped, 4, Arms.thing, -1, ox, oy, oz, t.flags, 100, 200)
     end
 end
 
-function Arms.step(ped: string, s: Slide, gun: number, sx: number, sy: number, sz: number, dx: number, dy: number, dz: number)
-    if not cfg.arms or Arms.bad or now() < Arms.wait then
+-- Only guns are pointed: not a bat, not a grenade.
+function Arms.points(gun: number): boolean
+    if Arms.asked_for ~= gun then
+        Arms.asked_for = gun
+        Arms.is_gun = call("WEAPON::GET_WEAPONTYPE_GROUP", "u32->u32", gun) ~= vise.joaat("GROUP_MELEE") and call("WEAPON::_IS_WEAPON_THROWABLE", "u32->b", gun) ~= true
+    end
+    return Arms.is_gun
+end
+
+-- low: you don't aim. The gun is held forward all the same, the arm bent: the slide's own move leaves it hanging in the hand
+-- any way round.
+function Arms.step(ped: string, gun: number, sx: number, sy: number, sz: number, dx: number, dy: number, dz: number, dt: number, low: boolean)
+    if not cfg.arms or Arms.bad or now() < Arms.wait or not Arms.points(gun) then
         return
     end
     if Arms.on and Arms.on.gun ~= gun then
@@ -617,7 +722,10 @@ function Arms.step(ped: string, s: Slide, gun: number, sx: number, sy: number, s
         if thing and not Arms.real(Arms.thing) and Arms.tat and now() - Arms.tat < 0.4 then
             return -- it comes in a moment
         end
-        local try = if thing and not Arms.real(Arms.thing) then 3 else want
+        if low and not (thing and Arms.real(Arms.thing)) then
+            return
+        end
+        local try = if thing and not Arms.real(Arms.thing) then 4 else want
         local weight = Arms.TRY[try].weight
         local r: any = if not weight then {} else anim("play", ped, dict, Arms.CLIP, { weight = weight, blend_in = 0.1, blend_out = 0.25, loop = true,
             upper_body = Arms.WAYS[Arms.way].upper, secondary = Arms.WAYS[Arms.way].upper, filter = Arms.WAYS[Arms.way].filter,
@@ -627,7 +735,8 @@ function Arms.step(ped: string, s: Slide, gun: number, sx: number, sy: number, s
             Arms.bad = true
             return
         end
-        Arms.on = { dict = dict, gun = gun, long = long, at = now(), seen = false, try = try, bare = weight == nil }
+        Arms.dir, Arms.hold, Arms.last = nil, nil, nil
+        Arms.on = { dict = dict, gun = gun, long = long, at = now(), seen = false, try = try, bare = weight == nil, n = 0, miss = 0, off = 0, worst = 0 }
     elseif not Arms.on.bare then
         local playing = call("ENTITY::IS_ENTITY_PLAYING_ANIM", "h,u32,u32,i32->b", ped, vise.joaat(Arms.on.dict), vise.joaat(Arms.CLIP), 3) == true
         Arms.on.seen = Arms.on.seen or playing
@@ -639,14 +748,37 @@ function Arms.step(ped: string, s: Slide, gun: number, sx: number, sy: number, s
             return
         end
     end
+    Arms.check(ped)
     local fx, fy = call("ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", ped)
     if type(fx) == "number" and fx * dx + fy * dy < -0.35 then
-        return -- behind you: the arm doesn't go there
+        dx, dy, dz, low = fx, fy, 0, true -- behind you: the arm doesn't go there, so straight on
     end
     local long = Arms.on.long
-    local far = if long then 0.36 else 0.6
-    local hx, hy, hz = sx + dx * far, sy + dy * far, sz + dz * far - (if long then 0.06 else 0)
-    Arms.hand(ped, hx, hy, hz, dx, dy, dz)
+    local far, drop = if long then 0.36 else 0.56, if long then 0.06 else 0
+    if low then
+        far, drop = if long then 0.3 else 0.4, 0.12
+    end
+    local gx, gy, gz
+    dx, dy, dz, gx, gy, gz = Arms.around(ped, sx, sy, sz, dx, dy, dz, far, low)
+    gz -= drop
+    local was, k = Arms.dir, 1 - math.exp(-dt * (if low then 10 else 25)) -- no jumps
+    if was then
+        dx, dy, dz = was[1] + (dx - was[1]) * k, was[2] + (dy - was[2]) * k, was[3] + (dz - was[3]) * k
+        local n = math.max(math.sqrt(dx * dx + dy * dy + dz * dz), 0.01)
+        dx, dy, dz = dx / n, dy / n, dz / n
+        local o = Arms.hold
+        gx, gy, gz = o[1] + (gx - o[1]) * k, o[2] + (gy - o[2]) * k, o[3] + (gz - o[3]) * k
+    end
+    Arms.dir, Arms.hold = { dx, dy, dz }, { gx, gy, gz }
+    -- By the time the picture is drawn you are a step further, 10 cm at 7 m/s: so is the hand's place.
+    local l = Arms.last
+    local mx, my, mz = 0, 0, 0
+    if l and math.sqrt((sx - l[1]) ^ 2 + (sy - l[2]) ^ 2 + (sz - l[3]) ^ 2) < 0.4 then
+        mx, my, mz = sx - l[1], sy - l[2], sz - l[3]
+    end
+    Arms.last = { sx, sy, sz }
+    Arms.goal = { sx + gx + mx, sy + gy + my, sz + gz + mz }
+    Arms.hand(ped, Arms.goal[1], Arms.goal[2], Arms.goal[3], dx, dy, dz)
 end
 
 -- How far two sides of your gun point away from a direction, in degrees: along it and across it.
@@ -699,6 +831,32 @@ function Gun.begin()
     end
 end
 
+-- From your shoulder to what is under the crosshair. How far that is changes softly: the arm doesn't twitch when you look past
+-- someone.
+function Gun.line(ped: string, dt: number): (number?, number, number, number, number, number)
+    local sx, sy, sz = bone_at(ped, SHOULDER)
+    local x, y, z = View.eye()
+    local tx, ty, tz = Gun.target()
+    local hx, hy, hz = Gun.spot(ped)
+    if not sx or not tx or not hx then
+        return nil, 0, 0, 0, 0, 0
+    end
+    local far = math.clamp(math.sqrt((hx - x) ^ 2 + (hy - y) ^ 2 + (hz - z) ^ 2), 5, 60)
+    Gun.far = if Gun.far and now() - Gun.far_at < 0.3 then Gun.far + (far - Gun.far) * math.min(dt * 10, 1) else far
+    Gun.far_at = now()
+    local dx, dy, dz = x + (tx - x) / 30 * Gun.far - sx, y + (ty - y) / 30 * Gun.far - sy, z + (tz - z) / 30 * Gun.far - sz
+    local d = math.max(math.sqrt(dx * dx + dy * dy + dz * dz), 0.01)
+    return sx, sy, sz, dx / d, dy / d, dz / d
+end
+
+-- You slide with the gun in your hand, without aiming.
+function Gun.low(ped: string, dt: number)
+    local sx, sy, sz, dx, dy, dz = Gun.line(ped, dt)
+    if sx then
+        Arms.step(ped, call("WEAPON::GET_SELECTED_PED_WEAPON", "h->u32", ped) or 0, sx, sy, sz, dx, dy, dz, dt, true)
+    end
+end
+
 function Gun.step(ped: string, s: Slide, z: number, dt: number)
     local m = Gun.m
     s.aimed += dt
@@ -708,27 +866,25 @@ function Gun.step(ped: string, s: Slide, z: number, dt: number)
     if call("PLAYER::IS_PLAYER_FREE_AIMING", "i32->b", call("PLAYER::PLAYER_ID", "->i32") or 0) ~= true then
         Gun.shoot(ped, m)
     end
-    local sx, sy, sz = bone_at(ped, SHOULDER)
-    local tx, ty, tz = Gun.target()
-    if not sx or not tx then
+    local sx, sy, sz, dx, dy, dz = Gun.line(ped, dt)
+    if not sx then
         return
     end
-    local dx, dy, dz = tx - sx, ty - sy, tz - sz
-    local d = math.max(math.sqrt(dx * dx + dy * dy + dz * dz), 0.01)
-    dx, dy, dz = dx / d, dy / d, dz / d
     if not Arms.on then
         local _, _, hz = bone_at(ped, HIPS)
         m.free = hz - (z - (s.high or 1))
     end
-    Arms.step(ped, s, call("WEAPON::GET_SELECTED_PED_WEAPON", "h->u32", ped) or 0, sx, sy, sz, dx, dy, dz)
-    Arms.learn(ped, m, sx, sy, sz, dx, dy, dz)
-    if Arms.on and now() - Arms.on.at > 0.25 and now() - (Arms.on.fresh or -1) > 0.12 and now() - s.at > 0.4 then
+    Arms.step(ped, call("WEAPON::GET_SELECTED_PED_WEAPON", "h->u32", ped) or 0, sx, sy, sz, dx, dy, dz, dt, false)
+    if Arms.on and Arms.dir then
+        dx, dy, dz = Arms.dir[1], Arms.dir[2], Arms.dir[3] -- what was asked of the arm
+    end
+    if Arms.on and now() - Arms.on.at > 0.25 and now() - (m.up_at or -1) > 0.2 and now() - s.at > 0.4 then
         local hx, _, hz = bone_at(ped, HIPS)
         local lx, ly, lz = bone_at(ped, L_HAND)
         local rx, ry, rz = bone_at(ped, R_HAND)
         if hx and lx and rx and s.high then
             m.k += 1
-            m.pose, m.try, m.learned = if Arms.on.long then "long" else "short", Arms.on.try, Arms.on.learned
+            m.pose, m.try = if Arms.on.long then "long" else "short", Arms.on.try
             if m.k == 4 then -- which parts of the body the game moves this way right now
                 m.parts = ""
                 for i = 0, 6 do
@@ -738,7 +894,8 @@ function Gun.step(ped: string, s: Slide, z: number, dt: number)
             m.hips += hz - (z - s.high)
             m.hands += math.sqrt((rx - lx) ^ 2 + (ry - ly) ^ 2 + (rz - lz) ^ 2)
             local ax, ay, az = rx - sx, ry - sy, rz - sz
-            m.last = math.deg(math.acos(math.clamp((ax * dx + ay * dy + az * dz) / math.max(math.sqrt(ax * ax + ay * ay + az * az), 0.01), -1, 1)))
+            local w = Arms.hold
+            m.last = math.deg(math.acos(math.clamp((ax * w[1] + ay * w[2] + az * w[3]) / math.max(math.sqrt(ax * ax + ay * ay + az * az) * math.sqrt(w[1] * w[1] + w[2] * w[2] + w[3] * w[3]), 0.01), -1, 1)))
             m.point += m.last
             local along, across = Arms.gun(ped, dx, dy, dz)
             m.along += along or 0
@@ -770,9 +927,9 @@ function Gun.done(ped: string, s: Slide)
     end
     local k = math.max(m.k, 1)
     detail(string.format("slide: arm, %s, pose %d, way %d (%s), %d frames: arm %.0f degrees off (%.0f at the end), gun %.0f along, %.0f across, hands %.2f m apart, hips %.2f m up (%.2f before), moved %s", m.pose, Arms.way, m.try, Arms.TRY[m.try].name, m.k, m.point / k, m.last, m.along / k, m.across / k, m.hands / k, m.hips / k, m.free, m.parts or "?"))
-    if m.k >= 6 and type(Arms.got[tostring(m.try)]) ~= "number" and (m.learned or not Arms.TRY[m.try].thing or m.point / k > 25) then
+    if m.k >= 6 and type(Arms.got[tostring(m.try)]) ~= "number" then
         Arms.got[tostring(m.try)] = math.floor(m.across / k + 0.5 * m.point / k)
-        vise.storage.set("arms_got2", Arms.got)
+        vise.storage.set("arms_got4", Arms.got)
         if Arms.got[tostring(m.try)] <= Arms.GOOD then
             detail(string.format("slide: way %d points the gun well: it stays", m.try))
             return
@@ -787,8 +944,9 @@ function Gun.done(ped: string, s: Slide)
     end
 end
 
--- Focus, the game's slow time. It is one of the player's two special abilities (slot 0 or 1; the calls look into slot * 8 + 0x70
--- without checking the number, so never any other). The game itself refuses when the meter is empty. By the real clock.
+-- Focus, the game's slow time. The player has two special abilities (slot 0 or 1; the calls look into slot * 8 + 0x70
+-- without checking the number, so never any other). 0 is Focus as you know it, with the meter. The game turns it down in a
+-- slide; 1 comes on, but has no meter of its own. So the script takes what it costs from the meter of 0. By the real clock.
 local Focus: any = { slot = vise.storage.get("focus_slot"), bad = vise.storage.get("left_out_focus") == true }
 if vise.storage.get("trying_focus") == true then
     Focus.bad = true
@@ -803,6 +961,86 @@ function Focus.active(ped: string): number?
         end
     end
     return nil
+end
+
+Focus.rate = vise.storage.get("focus_rate") -- what the game's own Focus uses up in a second, once it was seen
+if type(Focus.rate) ~= "number" or not (Focus.rate > 0.05 and Focus.rate < 20) then
+    Focus.rate = nil
+end
+
+function Focus.meter(ped: string): number?
+    if not cfg.focus_costs or call("PLAYER::IS_SPECIAL_ABILITY_ENABLED", "h,i32->b", ped, 0) ~= true then
+        return nil -- this character has none: then it costs nothing
+    end
+    local m = call("PLAYER::_GET_PLAYER_SPECIAL_ABILITY_METER", "h,i32->f32", ped, 0)
+    return if type(m) == "number" and m >= 0 and m < 1000 then m else nil
+end
+
+-- The game takes parts of a full meter (0 to 1), but tells the charge in it: set to a third for a moment, it says what full is.
+function Focus.full(ped: string, m: number): number?
+    call("PLAYER::_SET_PLAYER_SPECIAL_ABILITY_METER", "h,i32,f32->", ped, 0, 1 / 3)
+    local full = (Focus.meter(ped) or 0) * 3
+    if full < 0.1 then
+        return nil
+    end
+    full = math.max(full, m)
+    call("PLAYER::_SET_PLAYER_SPECIAL_ABILITY_METER", "h,i32,f32->", ped, 0, m / full)
+    return full
+end
+
+-- Every frame: the Focus of a slide is paid for, and ends when the meter is empty. While you use the game's own, its price is learnt.
+function Focus.pay(ped: string)
+    local t = vise.time.clock()
+    local dt = math.clamp(t - (Focus.paid or t), 0, 0.1)
+    Focus.paid = t
+    local own = call("PLAYER::IS_SPECIAL_ABILITY_ACTIVE", "h,i32->b", ped, 0) == true
+    if own then
+        local w, m = Focus.watch, Focus.meter(ped)
+        if not m then
+            Focus.watch = nil
+        elseif not w or m > w.last + 0.001 then -- just begun, or charged in between
+            Focus.watch = { at = t, from = m, last = m }
+        else
+            w.last = m
+            if t - w.at > 1.5 and w.from - m > 0.2 and m > 0.05 then
+                local rate = (w.from - m) / (t - w.at)
+                if rate < 20 and math.abs(rate - (Focus.rate or 0)) > 0.1 then
+                    Focus.rate = rate
+                    vise.storage.set("focus_rate", rate)
+                    detail(string.format("slide: the game's own Focus uses up %.2f a second", rate))
+                end
+                Focus.watch = { at = t, from = m, last = m }
+            end
+        end
+        return
+    end
+    Focus.watch = nil
+    if not Focus.owes then
+        return
+    elseif call("PLAYER::IS_SPECIAL_ABILITY_ACTIVE", "h,i32->b", ped, 1) ~= true then
+        if t - Focus.owes.at > 0.3 then
+            detail(string.format("slide: Focus took %.2f from the meter in %.1f s, %.2f of %.2f left", Focus.owes.took, t - Focus.owes.at, Focus.meter(ped) or -1, Focus.owes.full or -1))
+            Focus.owes = nil
+        end
+        return
+    end
+    local o, m = Focus.owes, Focus.meter(ped)
+    if not m or o.bad then
+        return
+    end
+    o.full = o.full or Focus.full(ped, m)
+    if not o.full then
+        o.bad = true
+        log_once("the Focus meter can't be used")
+        return
+    end
+    local left = math.max(m - (Focus.rate or 1) * dt, 0)
+    o.took += m - left
+    call("PLAYER::_SET_PLAYER_SPECIAL_ABILITY_METER", "h,i32,f32->", ped, 0, math.clamp(left / o.full, 0, 1))
+    if left <= 0.01 then
+        call("PLAYER::_SPECIAL_ABILITY_DEACTIVATE", "h,i32,b->", ped, 1, false)
+        Focus.mine = nil
+    end
 end
 
 function Focus.learn(slot: number)
@@ -836,31 +1074,30 @@ function Focus.start(ped: string)
     end
     local on = Focus.active(ped)
     if on then
-        Focus.learn(on)
         return -- it is on already: yours, so it stays on after the slide too
     end
+    local m = Focus.meter(ped)
+    if m and m < 0.15 then
+        detail("slide: no Focus, the meter is empty")
+        return
+    end
     Focus.tried = 1
-    Focus.ask(ped, if Focus.slot == 1 then 1 else 0)
+    Focus.ask(ped, if Focus.slot == 0 then 0 else 1)
 end
 
 -- Each frame of a slide: did it come on? If not, the other one.
 function Focus.step(ped: string)
     if not Focus.asked then
-        if not Focus.slot and not Focus.mine then
-            local on = Focus.active(ped) -- you switched it on yourself: that tells which one it is
-            if on then
-                Focus.learn(on)
-            end
-        end
         return
     end
     local on = Focus.active(ped)
     if on then
         Focus.mine, Focus.asked = on, nil
+        Focus.owes = if on == 1 then { at = vise.time.clock(), took = 0 } else nil -- 0 takes it from the meter by itself
         detail(string.format("slide: Focus on after %.2f s (ability %d)", vise.time.clock() - Focus.at, on))
         Focus.learn(on)
     elseif vise.time.clock() - Focus.at > 0.15 then
-        if Focus.tried == 1 and not Focus.slot then
+        if Focus.tried == 1 then
             Focus.tried = 2
             Focus.ask(ped, 1 - Focus.asked)
         else
@@ -885,19 +1122,71 @@ function Focus.calm()
     end
 end
 
+-- The menu waits for a key or a controller button: the next one you press, or Esc to leave it as it was. The menu asks this in
+-- every picture too, so it works while the game is paused. By the real clock.
+local Pick: any = { on = nil }
+function Pick.look(): string?
+    local c = Pick.on
+    if not c then
+        return nil
+    end
+    local t = vise.time.clock()
+    if t > c.till or c.key and vise.input.is_down("ESC") then
+        Pick.on = nil
+        return nil
+    elseif not c.key then
+        return nil -- just chosen: until the key is up again it does nothing
+    end
+    local held, first = c.held or {}, c.held == nil
+    c.held = held
+    for _, k in if c.key == "pad" then PADS else KEYS do
+        local down = k ~= "off" and (if c.key == "pad" then vise.input.pad_is_down(k) else vise.input.is_down(k))
+        if not down then
+            held[k] = nil
+        elseif first then
+            held[k] = true -- held since before: not meant for this
+        elseif not held[k] then
+            cfg[c.key], changed = k, now()
+            Pick.on = { till = t + 0.5 }
+            return k
+        end
+    end
+    return nil
+end
+
+-- Its line in the menu. Answers true when it was switched off.
+function Pick.row(key: string, label: string): boolean
+    if Pick.on and Pick.on.key == key then
+        vise.ui.button(label .. (if key == "pad" then ": press a button now (Esc: cancel)" else ": press a key now (Esc: cancel)"))
+        if key == "pad" and cfg.pad ~= "off" then
+            vise.ui.same_line()
+            if vise.ui.button("No button") then
+                Pick.on = nil
+                return true
+            end
+        end
+    elseif vise.ui.button(string.format("%s: %s  (click to change)", label, cfg[key])) then
+        Pick.on = { key = key, till = vise.time.clock() + 10 }
+    end
+    return false
+end
+
 local function over(ped: string, s: Slide, why: string, out: number?)
     slide, ended = nil, now()
     end_old(ped, s)
     anim("stop", ped, s.dict, s.clip, out or 0.5)
     detail(string.format("slide: %.1f m in %.2f s, from %.1f to %.1f m/s, went %.0f %% of the way it should (%s%s%s): %s", s.went, now() - s.at, s.v0, s.v,
         100 * s.went / math.max(s.wished, 0.01), if s.step then "moved step by step" else "pushed", (if s.rise then string.format(", got up in %.2f s", now() - s.rise) else "") .. (if s.loop then ", with the looping move" else if s.again > 0 then string.format(", move started %d times again", s.again) else "")
+            .. (if s.shaken > 0 then string.format(", stumble cut short %d times", s.shaken) else "")
+            .. (if s.seen then string.format(", move on after %.2f s", s.seen) else ", move never seen")
             .. (if s.cut then ", " .. s.cut else ""),
         if call("PED::IS_PED_DUCKING", "h->b", ped) == true then ", crouched after it" else "", why))
     local real = vise.time.clock() - s.real
     if real > (now() - s.at) * 1.15 + 0.05 then
         detail(string.format("slide: slow motion or a pause in it: %.1f s by the clock, %.1f s of game time", real, now() - s.at))
     end
-    detail(string.format("slide: crosshair in %d pictures, gun in hand: %s", s.drawn, tostring(s.dot)))
+    detail(string.format("slide: crosshair in %d pictures, gun in hand: %s, the view moved up to %.2f m", s.drawn, tostring(s.dot), View.most or 0))
+    View.most = 0
     Gun.done(ped, s)
     Focus.stop(ped)
 end
@@ -919,6 +1208,14 @@ local function play(ped: string, s: Slide, blend: number)
         end_old(ped, s)
         s.old = { dict = dict, clip = clip, at = now() + 0.17 }
     end
+end
+
+-- You ran into someone and stumble: the game's own move for that has the body, the slide's move is dropped and the push
+-- does nothing (you glided along standing, 20 Dec). It is ended, and the slide goes on where it was, in the same frame.
+local function shake_off(ped: string, s: Slide)
+    s.shaken += 1
+    call("TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h,b,b->", ped, false, false)
+    s.step, s.base = false, { now() - s.at, s.went, s.wished }
 end
 
 -- Runs at least that fast: without it the game's own run starts slowly after the slide.
@@ -955,7 +1252,7 @@ local function start(ped: string, x: number, y: number, z: number)
         old = nil, aim = false, run = best.v, under = false, sprint = best.v > 5.5 or call("TASK::IS_PED_SPRINTING", "h->b", ped) == true, real = vise.time.clock(),
         aimed = 0, dot = false, drawn = 0,
         shot_at = -9,
-        played = 0, again = 0, heading = call("ENTITY::GET_ENTITY_HEADING", "h->f32", ped), rise = nil,
+        played = 0, again = 0, base = { 0, 0, 0 }, shaken = 0, heading = call("ENTITY::GET_ENTITY_HEADING", "h->f32", ped), rise = nil,
     }
     if armed(ped) then
         Arms.fetch(x, y, z)
@@ -1187,7 +1484,11 @@ local function update(ped: string, s: Slide, x: number, y: number, z: number, dt
     if s.old and now() >= s.old.at then
         end_old(ped, s)
     end
-    local gone = since - s.played > 0.2 and call("ENTITY::IS_ENTITY_PLAYING_ANIM", "h,u32,u32,i32->b", ped, vise.joaat(s.dict), vise.joaat(s.clip), 3) == false
+    local held = since - s.base[1] > 0.08 and s.went - s.base[2] < (s.wished - s.base[3]) * 0.5 -- the push doesn't move you
+    local gone = since - s.played > (if not s.rise and (held or s.shaken > 0 and not want) then 0.12 else 0.2) and call("ENTITY::IS_ENTITY_PLAYING_ANIM", "h,u32,u32,i32->b", ped, vise.joaat(s.dict), vise.joaat(s.clip), 3) == false
+    if not gone and not s.seen and call("ENTITY::IS_ENTITY_PLAYING_ANIM", "h,u32,u32,i32->b", ped, vise.joaat(s.dict), vise.joaat(s.clip), 3) == true then
+        s.seen = since
+    end
     if gone and not s.cut then
         s.cut = string.format("%s gone at %.2f s, aiming %s", s.clip, since, tostring(aiming))
     end
@@ -1202,16 +1503,27 @@ local function update(ped: string, s: Slide, x: number, y: number, z: number, dt
     else
         if want then
             Gun.begin()
-        elseif s.aim then
+            if not s.aim then
+                Gun.m.up_at = now() -- the arm comes up first
+            end
+        elseif Arms.on and (not free or not cfg.arms or s.aim and not Arms.on.bare) then
             Arms.stop(ped, 0.25)
         end
         s.aim = want
-        if gone and s.again < 4 then -- something took it away: it goes on where it was
+        if gone and s.again < 5 then -- something took it away: it goes on where it was
             s.again += 1
+            if s.shaken < 3 and (held or not want or s.again > 2) then
+                shake_off(ped, s)
+            end
             play(ped, s, 0)
+        elseif gone then
+            over(ped, s, "something else moves you") -- better no slide than gliding along upright
+            return
         end
         if want then
             Gun.step(ped, s, z, dt)
+        elseif free and Arms.TRY[Arms.pick()].weight == nil then -- a pose would look like aiming
+            Gun.low(ped, dt)
         end
     end
     if s.rise then
@@ -1268,7 +1580,7 @@ local function update(ped: string, s: Slide, x: number, y: number, z: number, dt
         s.loop = true
         play(ped, s, 0.15)
     end
-    if not s.step and since > 0.15 and s.went < s.wished * 0.5 then
+    if not s.step and since - s.base[1] > 0.15 and s.went - s.base[2] < (s.wished - s.base[3]) * 0.5 then
         s.step = true -- the push doesn't move you during this move: then bit by bit
     end
     if not s.step then
@@ -1384,7 +1696,12 @@ vise.on_tick(function(dt: number)
     end
     Gun.calm()
     Focus.calm()
+    Focus.pay(ped)
     local pressed = vise.input.just_pressed(cfg.key) or (cfg.pad ~= "off" and vise.input.pad_just_pressed(cfg.pad))
+    Pick.look()
+    if Pick.on then
+        pressed = false
+    end
     if not slide and vise.input.just_pressed("LMB") and not armed(ped) then
         Busy.hit = now() -- a punch: the game takes a moment to begin it
     end
@@ -1400,8 +1717,13 @@ vise.on_tick(function(dt: number)
         update(ped, s, x, y, z, dt)
         Cross.step(dt, slide)
         Trace.step(ped, "r")
-        View.step(slide == s and cfg.zoom > 1.01 and not (s.rise and now() - s.rise > cfg.rise * 0.4))
+        local wide = slide == s and (cfg.zoom > 1.01 or cfg.follow) and not (s.rise and now() - s.rise > cfg.rise * 0.4)
+        View.follow(ped, dt, wide and not s.rise)
+        View.step(wide)
         return
+    end
+    if View.cam then
+        View.follow(ped, dt, false)
     end
     View.step(false)
     Cross.step(dt, nil)
@@ -1438,11 +1760,8 @@ vise.on_tick(function(dt: number)
     end
 end)
 
-local function next_of(list: { string }, v: string): string
-    return list[(table.find(list, v) or 0) % #list + 1]
-end
-
 vise.ui.on_menu(function()
+    Pick.look()
     vise.ui.window("Slide", function()
         vise.ui.text("Run and press " .. cfg.key .. " to slide")
         local any = false
@@ -1452,13 +1771,8 @@ vise.ui.on_menu(function()
             end
         end
         took("on", vise.ui.checkbox("On", cfg.on))
-        if vise.ui.button("Key: " .. cfg.key) then
-            took("key", next_of(KEYS, cfg.key), true)
-        end
-        vise.ui.same_line()
-        if vise.ui.button("Controller: " .. cfg.pad) then
-            took("pad", next_of(PADS, cfg.pad), true)
-        end
+        Pick.row("key", "Slide key")
+        took("pad", "off", Pick.row("pad", "Slide button, controller"))
         if vise.ui.button("Pose downhill: " .. STYLES[cfg.style].name) then
             took("style", cfg.style % #STYLES + 1, true)
         end
@@ -1470,8 +1784,10 @@ vise.ui.on_menu(function()
             took("arms", vise.ui.checkbox("The gun points at the crosshair", cfg.arms))
         end
         took("zoom", vise.ui.slider_float("Zoom out, 1 = off", cfg.zoom, 1, 1.5))
+        took("follow", vise.ui.checkbox("The view follows you down", cfg.follow))
         took("focus", vise.ui.checkbox("Focus: press " .. cfg.key .. " again in the slide", cfg.focus))
         if cfg.focus then
+            took("focus_costs", vise.ui.checkbox("Focus uses up the meter", cfg.focus_costs))
             took("focus_ends", vise.ui.checkbox("Focus ends with the slide", cfg.focus_ends))
         end
         took("sweep", vise.ui.checkbox("Sweep people off their feet", cfg.sweep))
@@ -1483,6 +1799,7 @@ vise.ui.on_menu(function()
             for k, v in DEFAULTS do
                 cfg[k] = v
             end
+            Pick.on = nil
             any = true
         end
         if any then
@@ -1509,4 +1826,4 @@ vise.on_unload(function()
         pcall(vise.storage.set, "settings", cfg)
     end
 end)
-vise.log("slide 0.31.0 loaded: run and press " .. cfg.key)
+vise.log("slide 0.35.0 loaded: run and press " .. cfg.key)

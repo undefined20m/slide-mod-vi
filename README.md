@@ -1,6 +1,6 @@
 # Slide for GTA VI
 
-Slide along the ground while you run, and aim, shoot or use Focus in the slide. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.31.0.
+Slide along the ground while you run, and aim, shoot or use Focus in the slide. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.35.0.
 
 It uses only the game's own animations and sounds, and changes no game files.
 
@@ -41,10 +41,13 @@ To update, copy the new files over the old ones. Your settings are kept.
 
 Open the VISE menu (F4 or Insert) for the settings. Changes apply at once.
 
+To change the key, click **Slide key** in the menu and press the new one. Esc leaves it as it was. The controller button works the same way. The keys for walking, the mouse buttons for aiming and shooting, and the keys that open the menu can't be chosen.
+
 ## What it does
 
 - You slow down on flat ground, slide for longer downhill, and stop at walls and edges.
 - People you slide into are swept off their feet.
+- Focus in a slide uses up the Focus meter, as it does anywhere else, and ends when the meter is empty.
 - A slide doesn't start while you attack, reload, throw, jump or climb.
 
 ## Settings
@@ -52,16 +55,18 @@ Open the VISE menu (F4 or Insert) for the settings. Changes apply at once.
 | Setting | Default | Range | What it does |
 |---|---|---|---|
 | On | on | on / off | Turns the whole mod on or off. |
-| Key | CTRL | CTRL / LALT / C / X / Z / V / B | Press it while you run. Click to step through the keys. |
-| Controller | B | B / LS / RS / off | The same for a controller. |
+| Slide key | Ctrl | any key | Press it while you run, and again in the slide for Focus. |
+| Slide button, controller | B | off or a button | The same for a controller. |
 | Pose downhill | low | low / fast | Which of the game's two sliding poses is used. |
 | Length (s) | 1.0 | 0.4 to 3 | How long a slide on flat ground takes. Downhill it goes on for longer. |
 | Speed, 1 = as you ran | 1.15 | 0.8 to 2 | Speed at the start of the slide. |
 | Getting up (s) | 0.9 | 0 to 2 | How long getting up takes. |
 | Aim and shoot during it | on | on / off | You can aim and fire while you slide. |
-| The gun points at the crosshair | on | on / off | Your right arm follows the crosshair. |
+| The gun points at the crosshair | on | on / off | Your right arm follows the crosshair. Without aiming you hold the gun forward. |
+| The view follows you down | on | on / off | The camera moves down and back in a slide, so that you stay in the picture. |
 | Zoom out, 1 = off | 1.15 | 1 to 1.5 | How much wider the view gets in a slide. |
 | Focus: press the key again | on | on / off | Press the slide key again in the slide for the game's own slow motion. |
+| Focus uses up the meter | on | on / off | Off: Focus in a slide is free. |
 | Focus ends with the slide | on | on / off | Off: it stays on until you end it or it runs out. |
 | Sweep people off their feet | on | on / off | People you slide into fall over. |
 | Sweep: how hard | 1 | 0.3 to 2 | How hard they are pushed. |
