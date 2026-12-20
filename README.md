@@ -1,6 +1,6 @@
 # Slide for GTA VI
 
-Slide along the ground while you run, and aim, shoot or use Focus in the slide. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.36.0.
+Slide while running, aim and shoot, or throw a weapon with [Weapon Throw](https://github.com/undefined20m/weapon-throw-mod-vi). Slides are on by default. Optional dives are off. This story mode mod uses [VISE](https://github.com/letilav0/VISE). Version 0.36.26.
 
 It uses only the game's own animations and sounds, and changes no game files.
 
@@ -15,7 +15,7 @@ For single player only.
 ## Install
 
 1. Close the game.
-2. Press **Code > Download ZIP** at the top of this page and open the zip.
+2. Download the ZIP from [Releases](https://github.com/undefined20m/slide-mod-vi/releases) and open it.
 3. Copy the `scripts` folder from it into your runner folder, the one that holds the runner's `.exe` and VISE's own `scripts` folder. For VODKA that is the folder with `vodka.exe`. Let Windows merge the two `scripts` folders.
 
 The files end up like this:
@@ -39,12 +39,22 @@ To update, copy the new files over the old ones. Your settings are kept.
 | Focus in a slide | Press **Ctrl** again | Press B again |
 | Aim and shoot in a slide | As always | As always |
 
-Open the VISE menu (F4 or Insert) for the settings. Changes apply at once.
-
 To change the key, click **Slide key** in the menu and press the new one. Esc leaves it as it was. The controller button works the same way. The keys for walking, the mouse buttons for aiming and shooting, and the keys that open the menu can't be chosen.
+
+### Optional dives
+
+Dives are off by default. To try them, press **F4** or **Insert**, open **Slide** and turn on **Enable dives**. The two moves have independent switches.
+
+Double-tap **Space** on open ground to dive. Hold **W** for forward, **A** for left, **S** for backward or **D** for right on the second tap. Directions follow the camera. With no direction held you dive forward. Hold aim before the first tap to start the dive already aiming.
+
+With dives enabled, a single Space press can wait up to 0.32 seconds for another tap. Turn dives off to restore immediate jumps. If you use Space for slides, rebind it or switch slides off before using dives.
 
 ## What it does
 
+- With Weapon Throw 0.41.3, hold aim and press your throw button during a slide. The arm draws back beside your head, releases the gun at the fastest part of the swing and follows through across your body, even in Focus.
+- Dives use native Focus automatically when charged. With an empty meter you dive at normal speed.
+- Hold a direction through landing to get up into a walk or run. When diving off a ledge, recovery waits for ground contact.
+- Look behind you while aiming in a slide to turn into the shot.
 - You slow down on flat ground, slide for longer downhill, and stop at walls and edges.
 - People you slide into are swept off their feet.
 - Focus in a slide uses up the Focus meter, as it does anywhere else, and ends when the meter is empty.
@@ -54,20 +64,24 @@ To change the key, click **Slide key** in the menu and press the new one. Esc le
 
 | Setting | Default | Range | What it does |
 |---|---|---|---|
-| On | on | on / off | Turns the whole mod on or off. |
+| Enable mod | on | on / off | Turns the whole mod on or off without changing either switch below. |
+| Enable slides | on | on / off | Allows running slides. |
+| Enable dives | off | on / off | Allows directional dives with a double tap of Space. |
 | Slide key | Ctrl | any key | Press it while you run, and again in the slide for Focus. |
 | Slide button, controller | B | off or a button | The same for a controller. |
 | Pose downhill | low | low / fast | Which of the game's two sliding poses is used. |
-| Length (s) | 1.0 | 0.4 to 3 | How long a slide on flat ground takes. Downhill it goes on for longer. |
-| Speed, 1 = as you ran | 1.15 | 0.8 to 2 | Speed at the start of the slide. |
-| Getting up (s) | 0.9 | 0 to 2 | How long getting up takes. |
+| Slide acceleration (%) | -8 | -20 to 100 | Start at running speed at 0. Negative values slow entry. Positive values add speed over the first quarter second. |
+| Slide distance limit (m) | 4.6 | 0 to 20 | Start getting up at this distance or sooner if you slow down. 0 disables the limit. Movement during recovery is excluded. |
+| Slide duration (s) | 0.82 | 0.4 to 3 | Time before getting up on flat ground. Downhill slides can last longer. |
+| Extra slide in Focus (%) | 20 | 0 to 50 | Extends remaining slide time and distance only during Focus. Set to 0 to disable. |
+| Getting up (s) | 0.9 | 0 to 2 | How long getting up takes. Dives use 0.75 to 1.15 seconds. |
 | Aim and shoot during it | on | on / off | You can aim and fire while you slide. |
 | The gun points at the crosshair | on | on / off | Your right arm follows the crosshair. Without aiming you hold the gun forward. |
 | The view follows you down | on | on / off | The camera moves down and back in a slide, so that you stay in the picture. |
 | Zoom out, 1 = off | 1.15 | 1 to 1.5 | How much wider the view gets in a slide. |
-| Focus: press the key again | on | on / off | Press the slide key again in the slide for the game's own slow motion. |
+| Use Focus | on | on / off | Press the slide key again for Focus. Dives use it automatically when charged. |
 | Focus uses up the meter | on | on / off | Off: Focus in a slide is free. |
-| Focus ends with the slide | on | on / off | Off: it stays on until you end it or it runs out. |
+| End Focus when getting up | on | on / off | Ends automatic Focus just after recovery starts on a forward dive and as you start getting up on other dives and slides. Preserves manually activated Focus. |
 | Sweep people off their feet | on | on / off | People you slide into fall over. |
 | Sweep: how hard | 1 | 0.3 to 2 | How hard they are pushed. |
 | Sweep: damage | 5 | 0 to 100 | Health points it takes. |
@@ -80,7 +94,14 @@ To change the key, click **Slide key** in the menu and press the new one. Esc le
 2. Delete `slide.luau` and the `slide` folder from `scripts`.
 3. To remove the settings too, delete `slide.json` from `scripts/.data`.
 
+## Throwing during a slide
+
+For the slide throw animation, leave **Aim and shoot during it** and **The gun points at the crosshair** on in Slide. Leave **Throw animation** on in Weapon Throw. All three are on by default.
+
 ## Known limits
+
+- One player reported that Circle on a DualSense did not start a slide even though Ctrl worked. The cause is unknown. Check `vise.log` for the controller name and whether VISE registered the press.
+- Some picked-up guns, including the Klose K17, can leave the hand without a visible arm swing during a slide. With detailed Slide logging enabled, look for “throw arm not guided” in `vise.log`.
 
 - The gun may point away from the crosshair in a slide. Shots still go to the crosshair. Over the first slides with a gun the mod tries several ways to move the arm and keeps the best one.
 - Another game build can break the mod, because it calls the game's functions directly.
