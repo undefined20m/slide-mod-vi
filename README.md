@@ -1,6 +1,6 @@
 # Slide for GTA VI
 
-Slide along the ground while you run, and aim, shoot or use Focus in the slide. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.35.0.
+Slide along the ground while you run, and aim, shoot or use Focus in the slide. A story mode mod, written as a Luau script for [VISE](https://github.com/letilav0/VISE). Version 0.36.0.
 
 It uses only the game's own animations and sounds, and changes no game files.
 

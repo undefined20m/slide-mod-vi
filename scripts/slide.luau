@@ -1,4 +1,4 @@
--- Slide 0.35.0 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
+-- Slide 0.36.0 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
 -- MIT licence, see slide/LICENSE.txt.
 --
 --   Run, then press Ctrl (B on a controller): you slide along the ground.
@@ -92,16 +92,17 @@ local function anim(what: string, ...: any): any
 end
 
 -- What a line from a to b hits: where, and how much that faces up.
-local function probe(ax: number, ay: number, az: number, bx: number, by: number, bz: number, ignore: string): (number?, number, number, number, string?)
+local function probe(ax: number, ay: number, az: number, bx: number, by: number, bz: number, ignore: string): (number?, number, number, number, string?, number, number)
     local test = call("SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE", "v3,v3,i32,h,i32->i32", ax, ay, az, bx, by, bz, -1, ignore, 4)
     if type(test) == "number" and test > 0 then
         local hit, pos, normal, ent = buffer.create(16), buffer.create(16), buffer.create(16), buffer.create(16)
         local status = call("SHAPETEST::GET_SHAPE_TEST_RESULT", "i32,buf,buf,buf,buf,b->u32", test, hit, pos, normal, ent, false)
         if status == 2 and buffer.readu8(hit, 0) ~= 0 then
-            return buffer.readf32(pos, 0), buffer.readf32(pos, 4), buffer.readf32(pos, 8), buffer.readf32(normal, 8), buffer.readstring(ent, 0, 16)
+            return buffer.readf32(pos, 0), buffer.readf32(pos, 4), buffer.readf32(pos, 8), buffer.readf32(normal, 8), buffer.readstring(ent, 0, 16),
+                buffer.readf32(normal, 0), buffer.readf32(normal, 4)
         end
     end
-    return nil, 0, 0, 0, nil
+    return nil, 0, 0, 0, nil, 0, 0
 end
 
 local UNARMED = 0x5595784F
@@ -1455,6 +1456,26 @@ local function get_up(ped: string, s: Slide, why: string)
     Trace.start(s.run)
 end
 
+-- A car in the way: an open door is thin and can be beside the middle of you, where one line ahead goes past it. So: left,
+-- middle and right, at hip and at shin height, and across in front of you for a door you meet at its edge.
+local WIDE = { { -0.25, 0, -0.25, 1 }, { 0.25, 0, 0.25, 1 }, { 0, 0, 0, 1 }, { -0.15, 1, 0.15, 1 } } -- from: beside, ahead (part); to: the same
+local function car_ahead(ped: string, s: Slide, x: number, y: number, z: number, ahead: number): string?
+    for _, low in { 0.3, 0.62 } do
+        for i, w in WIDE do
+            local a, b = ahead * w[2], ahead * w[4]
+            local hx, _, _, up, what, nx, ny = probe(x + s.dx * a + s.dy * w[1], y + s.dy * a - s.dx * w[1], z - low - s.slope * a,
+                x + s.dx * b + s.dy * w[3], y + s.dy * b - s.dx * w[3], z - low - s.slope * b, ped)
+            -- Beside you only what faces you counts: you can still slide along the side of a car.
+            if hx and up < 0.6 and what and vise.native.handle_valid(what) and (i > 2 or nx * s.dx + ny * s.dy < -0.5)
+                and call("ENTITY::IS_ENTITY_A_VEHICLE", "h->b", what) == true then
+                return string.format("a car in the way (%s, %.1f m over the ground)", if i == 1 then "left" elseif i == 2 then "right" elseif i == 3 then "ahead" else "its edge",
+                    math.max((s.high or 1) - low, 0))
+            end
+        end
+    end
+    return nil
+end
+
 local function update(ped: string, s: Slide, x: number, y: number, z: number, dt: number)
     local since = now() - s.at
     local along = (x - s.x) * s.dx + (y - s.y) * s.dy
@@ -1570,6 +1591,11 @@ local function update(ped: string, s: Slide, x: number, y: number, z: number, dt
     local someone = wx and cfg.sweep and what and vise.native.handle_valid(what) and call("ENTITY::IS_ENTITY_A_PED", "h->b", what) == true
     if wx and up < 0.6 and not yours and not someone then
         over(ped, s, "something in the way")
+        return
+    end
+    local car = car_ahead(ped, s, x, y, z, ahead)
+    if car then
+        over(ped, s, car)
         return
     end
     -- The first move covers a slide on the flat to its end (its last pose is held). The looping one only comes when there is
@@ -1826,4 +1852,4 @@ vise.on_unload(function()
         pcall(vise.storage.set, "settings", cfg)
     end
 end)
-vise.log("slide 0.35.0 loaded: run and press " .. cfg.key)
+vise.log("slide 0.36.0 loaded: run and press " .. cfg.key)

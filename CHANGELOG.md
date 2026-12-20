@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.36.0
+
+- Open car doors stop the slide, also when you meet only a part of the door or its edge. Before, you could slide into them.
+
 ## 0.35.0
 
 - The gun arm stays in front of your chest instead of going through your back, and the gun lies in the hand the right way.
