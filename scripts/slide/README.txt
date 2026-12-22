@@ -1,6 +1,8 @@
-Slide and Shootdodge 0.36.67 for GTA VI (game build 1.0.2.1)
+Slide and Shootdodge 0.36.70 for GTA VI (game build 1.0.2.1)
 
 Requires VISE 0.9.0 or newer. Single player only.
+VISE 0.9.7 is recommended. If a PlayStation controller does nothing,
+update VISE first.
 
 INSTALL
 Close the game. Copy the scripts folder into your runner folder alongside
@@ -95,14 +97,15 @@ without forcing a get-up.
 Ragdoll and swimming take priority. A frozen takeoff releases movement.
 When available, VISE pose controls align the wrist during dives. Rifles
 are aimed with one arm in a dive. No separate dive DLL is needed.
-Release movement to stand still. Side, diagonal and backward dives use
-an in-place get-up. Holding movement lets you steer once the skid ends.
+After a forward or side dive, keep holding the direction you dived in,
+without aiming, to get up straight into a run. Otherwise you push up in
+place. Release movement to stand still. Backward dives get up in place.
 A double tap during the final fade queues another dive.
-Dive recovery takes 70% of Getting up (s), from 0.54 to 0.85 seconds.
-At the default setting it takes 0.63 seconds. The backward dive fades
+Dive recovery takes 90% of Getting up (s), from 0.54 to 1.05 seconds.
+At the default setting it takes 0.81 seconds. The backward dive fades
 out as the get-up starts. Takeoff blends from your current stance.
-Backward dives release the gun arm on recovery and skip the get-up
-if you have already landed on your feet.
+Backward dives release the gun arm on recovery unless you are aiming,
+and skip the get-up if you have already landed on your feet.
 The camera follows you down and keeps the landing in frame.
 The running get-up animates both arms until your stride takes over.
 Running back releases the slide's forward push so you can turn around.

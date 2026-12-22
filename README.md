@@ -1,13 +1,13 @@
 # Slide and Shootdodge for GTA VI
 
-Slide while running, aim and shoot, or throw a weapon with [Weapon Throw](https://github.com/undefined20m/weapon-throw-mod-vi). Dive in any direction with the optional shootdodge. Slides are on by default. Dives are off. This story mode mod uses [VISE](https://github.com/letilav0/VISE). Version 0.36.67.
+Slide while running, aim and shoot, or throw a weapon with [Weapon Throw](https://github.com/undefined20m/weapon-throw-mod-vi). Dive in any direction with the optional shootdodge. Slides are on by default. Dives are off. This story mode mod uses [VISE](https://github.com/letilav0/VISE). Version 0.36.70.
 
 It uses only the game's own animations and sounds, and changes no game files.
 
 ## What you need
 
 - Game build 1.0.2.1
-- [VISE](https://github.com/letilav0/VISE) 0.9.0 or newer. 0.9.0 is the version it was tested with.
+- [VISE](https://github.com/letilav0/VISE) 0.9.0 or newer. 0.9.7 is recommended, and needed for some controllers. It was tested with 0.9.0 and 0.9.7.
 - A runner that VISE supports. It was tested with VODKA 0.8.1 only.
 
 For single player only.
@@ -55,7 +55,7 @@ With dives enabled, a single Space press can wait up to 0.32 seconds for another
 
 - With Weapon Throw 0.41.3 or newer, hold aim and press your throw button during a slide. The arm draws back beside your head, releases the gun at the fastest part of the swing and follows through across your body, even in Focus.
 - Dives use native Focus automatically when charged. With an empty meter you dive at normal speed.
-- Hold a direction through landing to get up into a walk or run. When diving off a ledge, recovery waits for ground contact.
+- Keep holding the direction of a forward or side dive as you land, without aiming, to get up straight into a run. When diving off a ledge, recovery waits for ground contact.
 - Look behind you while aiming in a slide to turn into the shot.
 - You slow down on flat ground, slide for longer downhill, and stop at walls and edges.
 - People you slide into are swept off their feet.
@@ -76,7 +76,7 @@ With dives enabled, a single Space press can wait up to 0.32 seconds for another
 | Slide distance limit (m) | 4.6 | 0 to 20 | Start getting up at this distance or sooner if you slow down. 0 disables the limit. Movement during recovery is excluded. |
 | Slide duration (s) | 0.82 | 0.4 to 3 | Time before getting up on flat ground. Downhill slides can last longer. |
 | Extra slide in Focus (%) | 20 | 0 to 50 | Extends remaining slide time and distance only during Focus. Set to 0 to disable. |
-| Getting up (s) | 0.9 | 0 to 2 | How long getting up takes. Dives use 70% of this value, limited to 0.54–0.85 seconds. |
+| Getting up (s) | 0.9 | 0 to 2 | How long getting up takes. Dives use 90% of this value, limited to 0.54–1.05 seconds. |
 | Aim and shoot during it | on | on / off | You can aim and fire while you slide. |
 | The gun points at the crosshair | on | on / off | Your right arm follows the crosshair. Without aiming you hold the gun forward. |
 | The view follows you down | on | on / off | The camera moves down and back in a slide, so that you stay in the picture. |
@@ -105,7 +105,7 @@ For the slide throw animation, leave **Aim and shoot during it** and **The gun p
 - Dives are still experimental. The latest dive changes were tested mostly on NPCs, so reports from normal play are welcome.
 - The gun can point away from the crosshair during a fast camera turn in a dive. Collisions can interrupt the landing.
 - After a rifle or empty-handed backward dive is cut short just after takeoff, the character can take a moment to straighten up.
-- One player reported that Circle on a DualSense did not start a slide even though Ctrl worked. The cause is unknown. Check `vise.log` for the controller name and whether VISE registered the press.
+- Some PlayStation controllers are not detected on older VISE versions. Update VISE to 0.9.7. If the button still does nothing, look for “controller seen” in `vise.log` with detailed Slide logging enabled.
 - Some picked-up guns, including the Klose K17, can leave the hand without a visible arm swing during a slide. With detailed Slide logging enabled, look for “throw arm not guided” in `vise.log`.
 - The gun may point away from the crosshair in a slide. Shots still go to the crosshair. Over the first slides with a gun the mod tries several ways to move the arm and keeps the best one.
 - Another game build can break the mod, because it calls the game's functions directly.

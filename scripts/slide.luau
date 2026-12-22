@@ -1,4 +1,4 @@
--- Slide 0.36.67 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
+-- Slide 0.36.70 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
 -- MIT licence, see slide/LICENSE.txt.
 --
 --   Run, then press Ctrl (B on a controller): you slide along the ground.
@@ -682,10 +682,10 @@ function Arms.offer(gun: number)
     end
 end
 
--- Native calls and clip playback use the entire 16-byte handle. The VISE
--- pose service takes its low 64 bits as an exact ID, including for clear.
+-- Native calls and clip playback use the entire 16-byte handle. So does the pose
+-- service since VISE 0.9.7, the first with set_many. Before that it took the low 64 bits.
 function Arms.poseId(ped: string): string
-    if #ped~=16 then return ped end
+    if #ped~=16 or vise.anim.pose.set_many then return ped end
     if Arms.posePed~=ped then
         local bytes=buffer.fromstring(ped)
         Arms.poseKey=string.format("0x%08x%08x",buffer.readu32(bytes,4),buffer.readu32(bytes,0))
@@ -1364,7 +1364,7 @@ function Gun.low(ped: string, dt: number, rising: boolean?)
 end
 
 function Gun.earlyAim(s: Slide): boolean
-    return s.rise~=nil and s.dive~=nil and (s.dive.key=="fwd" or s.dive.keepGrip==true)
+    return s.rise~=nil and s.dive~=nil and (s.dive.key=="fwd" or s.dive.keepGrip==true or s.dive.looseArm==true)
 end
 
 function Gun.step(ped: string, s: Slide, z: number, dt: number)
@@ -2138,6 +2138,7 @@ Dive = {
     stand=LOCOMOTION.."combat@prone_front@getup@to_idle",
     walk=LOCOMOTION.."combat@prone_front@getup@to_walk",
     run=LOCOMOTION.."combat@prone_front@getup@to_run",
+    dash=LOCOMOTION.."combat@prone_front@getup@crouching@to_run",
     sets = {
     -- Keep the running plant for jump_rf and blend into the supine pose for back.
     fwd = {clip="jump_rf",rate=1.13,speed=7.95,entry=0.267},
@@ -2169,7 +2170,7 @@ end
 
 function Dive.load()
     Arms.load()
-    for _,dict in {Dive.lunge,Dive.belly,Dive.supine,Dive.rearStand,Dive.stand,Dive.walk,Dive.run,Dive.sideAim} do
+    for _,dict in {Dive.lunge,Dive.belly,Dive.supine,Dive.rearStand,Dive.stand,Dive.walk,Dive.run,Dive.dash,Dive.sideAim} do
         if anim("has_dict_loaded",dict)~=true then anim("request_dict",dict) end
     end
     ready()
@@ -2840,13 +2841,6 @@ function Dive.reach(ped: string,s: Slide,arm: any,dt: number,headZ: number?)
         gy+=plant*(0.035*math.sin(arm.yaw)+ahead*math.cos(arm.yaw)-gy)
         gz+=plant*(math.max(minZ,-0.18+0.05*lower)-gz)
     end
-    if d.keepGrip and s.rise and not s.aim then
-        -- With the trigger released, carry the pistol outside the thigh.
-        local si,co=math.sin(arm.yaw),math.cos(arm.yaw)
-        minZ=math.max(-0.51,math.min(minZ,(d.floorZ or -math.huge)+0.18-sz))
-        gx,gy,gz=0.12*co-0.15*si,0.12*si+0.15*co,minZ
-        dx,dy,dz=-si*0.5,co*0.5,-0.866
-    end
     local prev=arm.offset
     if prev then
         local dist=math.sqrt((gx-prev[1])^2+(gy-prev[2])^2+(gz-prev[3])^2)
@@ -2911,6 +2905,14 @@ function Dive.reach(ped: string,s: Slide,arm: any,dt: number,headZ: number?)
         gx+=(dx*distance-gx)*k
         gy+=(dy*distance-gy)*k
         gz+=(z-gz)*k
+    end
+    if d.keepGrip and s.rise and not arm.long then
+        -- Sitting up, a target at the wrist folds the elbow out to the side. As in flight, aim past the wrist.
+        local k=Dive.ease((d.recovering or 0)/0.30)
+        local distance=limit*1.44
+        gx+=(dx*distance-gx)*k
+        gy+=(dy*distance-gy)*k
+        gz+=(math.max(minZ,dz*distance)-gz)*k
     end
     if d.key=="back" and not arm.long and d.openAt and not s.rise then
         gx,gy,gz=Dive.clearKnee(ped,s,arm,turnDt,sz,gx,gy,gz)
@@ -3049,6 +3051,10 @@ function Dive.pose(ped: string,s: Slide,dt: number)
     end
     -- Let the body start moving first. Never apply a standing
     -- upper-body layer to a dive, even briefly: that locks the spine upright.
+    if s.rise and d.keepGrip and not s.aim then
+        d.keepGrip,d.looseArm,d.noOverlay=nil,true,true
+        Arms.stop(ped,0.18)
+    end
     if s.rise and not d.keepGrip and (d.standing or (d.key=="back" and s.riseFading)) and not d.noOverlay then
         d.noOverlay=true
         if Arms.on and Arms.on.dive then Arms.stop(ped,0.10) end
@@ -3190,7 +3196,7 @@ function Dive.input(ped: string, x: number, y: number, z: number)
             approach=(x-a.x)*dx+(y-a.y)*dy,
             dict=if key=="back" then Dive.supine else Dive.lunge,
             clip=set.clip,rate=set.rate,speed=set.speed,entry=set.entry,
-            recovery=math.clamp(cfg.rise*0.70,0.54,0.85)}
+            recovery=math.clamp(cfg.rise*0.90,0.54,1.05)}
     end
     local d = Dive.pending
     if not d then return end
@@ -3356,6 +3362,27 @@ end
 
 -- Like the slide, overlap the landing and moving rise. Only the old clip
 -- is retired after the blend. Wrist IK stays alive across both tasks.
+-- For the local log: what did the get-up look like on this very body? "x" marks a dropped clip.
+function Dive.traceRise(ped: string,s: Slide)
+    local d=s.dive
+    if not LOG_DETAILS or not s.rise or not d.bridge or now()-s.rise<(d.traceAt or 0) then return end
+    d.traceAt=now()-s.rise+0.08
+    local _,_,hz=bone_at(ped,HEAD)
+    local on=call("ENTITY::IS_ENTITY_PLAYING_ANIM","h,u32,u32,i32->b",ped,vise.joaat(s.dict),vise.joaat(s.clip),3)
+    d.trace=(d.trace or "")..string.format(" %.2f:%.0f%s",now()-s.rise,if hz then (hz-(d.floorZ or hz))*100 else -1,if on==false and not s.riseFading then "x" else "")
+end
+
+-- Still holding the way the dive went? Then the body can come up straight into
+-- a run, as it does out of a slide. The keys count from where the camera looks now.
+function Dive.dashes(s: Slide): boolean
+    local d=s.dive
+    if d.key=="back" or s.aim or not moving() or now()<(Arms.throwUntil or -1)
+        or anim("has_dict_loaded",Dive.dash)~=true then return false end
+    local look=d.cameraYaw or d.look or d.yaw
+    local _,_,_,bearing=Dive.direction(look)
+    return math.abs(Dive.wrap(look+bearing-d.yaw-(d.bearing or 0)))<math.rad(50)
+end
+
 function Dive.land(ped: string,s: Slide)
     local d=s.dive
     s.rise=now()
@@ -3373,6 +3400,9 @@ function Dive.land(ped: string,s: Slide)
     -- A pistol grip occupies the right-arm track. The back get-up runs
     -- on the body track and can leave that grip intact until native aim.
     d.keepGrip=d.backGrip and Arms.on and Arms.on.dive and not Arms.on.bare and Arms.on.dict==Arms.GRIP
+    -- Only while you aim. Held beside a body that sits up, the hand ended at the shoulder with the elbow
+    -- behind the back, folded to 150 degrees. The get-up has its own arm movement.
+    if d.keepGrip and not s.aim then d.keepGrip,d.looseArm=nil,true end
     if not prone and not s.aim and not d.keepGrip then
         -- A raised gun and its wrist target must not outlive the fall.
         d.noOverlay=true
@@ -3386,12 +3416,20 @@ function Dive.land(ped: string,s: Slide)
     -- A held flight or back pose can remain beneath the landing. Replace
     -- that primary task on the rise, or it can surface again as the
     -- get-up fades. Keep the movable option independent of this choice.
-    local primary=(d.carried or not d.restores) and (d.frontAim or d.openShoulders or d.bodyOnly or d.backGrip)
+    -- A belly landing already lies on the upper track with nothing under it.
+    -- Stay there. The game takes the track below back as you land, and the
+    -- body then tipped upright like a plank.
+    local above=prone and not d.filler
+    local primary=not above and (d.carried or not d.restores) and (d.frontAim or d.openShoulders or d.bodyOnly or d.backGrip)
     -- The prone get-ups turn in 45 degree steps. Choose once, relative
     -- to travel. In this dictionary a left turn has a negative suffix.
-    local turn=if prone then Dive.getupAngle(d) else 0
+    local dash=Dive.dashes(s)
+    d.dash=dash
+    local turn=if prone and not dash then Dive.getupAngle(d) else 0
     d.rearRise=math.abs(turn)>=135
-    if turn~=0 then
+    if dash then
+        dict,clip=Dive.dash,"move_fwd_0"
+    elseif turn~=0 then
         clip="turn_"..tostring(turn)
     -- move_0 can leave the shoulders pitched forward well past release.
     -- Use the same push-up when moving, with the movable flag for steering.
@@ -3412,22 +3450,23 @@ function Dive.land(ped: string,s: Slide)
         anim("stop",ped,Arms.on.dict,Arms.on.clip,1 / (if d.gripReleased then blend else 0.13))
         Arms.on.bare=true
     end
-    -- The first 30% of stop_fwd_-45 sits up and folds back down.
-    -- Blend straight into its continuous push off the ground.
+    -- Join stop_fwd_-45 while it still leans back. At 0.30 it is nearly
+    -- upright, 58 cm away from lying down, and the blend yanked the body up.
     -- Over the filler, the fade of the pose above it is the blend.
     local options: any={blend_in=if d.filler and not layer then 0.06 else blend,blend_out=0.21,
         secondary_flags=if primary then 0 else 1,
         secondary=if layer then true else nil,movable=if layer then true else nil,
-        start_phase=if not prone then 0.30 elseif d.sideSign and turn~=0 then 0.04 else nil,
-        rate=if prone then math.clamp((if d.sideSign and turn~=0 then 1.21 elseif turn~=0 then 1.32 elseif clip=="move_0" then 1.30 else 1.17)/d.recovery,1.2,2.25)
-            else math.clamp(1.20/d.recovery,1.80,2.65)}
+        start_phase=if not prone then 0.20 elseif dash then 0.04 elseif d.sideSign and turn~=0 then 0.04 else nil,
+        rate=if dash then math.clamp(1.74/d.recovery,1.6,2.8) elseif prone then math.clamp((if d.sideSign and turn~=0 then 1.21 elseif turn~=0 then 1.32 elseif clip=="move_0" then 1.30 else 1.17)/d.recovery,1.2,2.25)
+            else math.clamp(1.22/d.recovery,1.20,2.65)}
     local r=anim("play",ped,dict,clip,options)
     if turn~=0 and (type(r)~="table" or r.status=="unavailable") then
         turn,clip=0,"turn_0"
         r=anim("play",ped,dict,clip,options)
     end
     if type(r)=="table" and r.status~="unavailable" then
-        if turn~=0 then
+        -- The dash leaves the feet to the clip too: the body already lies the way you run.
+        if turn~=0 or dash then
             levelDive(ped,d)
             d.roll,d.rear,d.appliedTilt=0,0,0
             d.nativeTurn=turn
@@ -3439,7 +3478,8 @@ function Dive.land(ped: string,s: Slide)
         -- Retire the held flight/plant at the same time the get-up gains
         -- weight. A movable rise runs on another track and can otherwise
         -- expose the old backward dive again as the rise fades.
-        anim("stop",ped,s.dict,s.clip,1 / blend)
+        -- On one track the new move replaces the old. A stop would end both.
+        if not above then anim("stop",ped,s.dict,s.clip,1 / blend) end
         -- Give the body one update to vacate the secondary track first.
         if d.protected and d.keepGrip then d.gripReturn=now()+0.055 end
         s.dict,s.clip=dict,clip
@@ -4123,16 +4163,18 @@ function Dive.step(ped: string,s: Slide,dt: number,want: boolean,age: number)
     local recovery = d.recovery
     local phase = if s.rise then (now()-s.rise)/recovery else 0
     d.recovering=math.min(phase,1)
-    if s.rise and d.stoppedAt then d.freeMove=true end
+    if s.rise and d.stoppedAt and (not d.dash or phase>=0.50) then d.freeMove=true end
     if phase>=1 then
         if not legs and d.bridge and s.riseFading and playing then
             anim("stop",ped,s.dict,s.clip,1/0.08)
         end
+        if d.trace then detail("slide: get-up "..s.clip..", seconds:head height in cm"..d.trace) end
         Dive.finished=now()
         over(ped,s,d.key.." dive",0.25)
         return
     end
-    local fadeAt=if not d.bridge then 0.30 elseif d.key=="back" then 0.70
+    Dive.traceRise(ped,s)
+    local fadeAt=if not d.bridge then 0.30 elseif d.dash then (if moving() then 0.72 else 0.50) elseif d.key=="back" then 0.76
         elseif d.sideSign and not d.rearRise then 0.82 elseif d.nativeTurn then 0.88 elseif d.rearRise then 0.72 elseif moving() then 0.44 elseif d.standing then 0.63 else 0.71
     if phase>fadeAt and not s.riseFading then
         s.riseFading=true
@@ -4142,7 +4184,7 @@ function Dive.step(ped: string,s: Slide,dt: number,want: boolean,age: number)
     -- Sample before rotating so the fall, braking and edge carry survive.
     local actualX,actualY,vz=call("ENTITY::GET_ENTITY_VELOCITY","h,i32->v3",ped,-1)
     local wasTilted=d.tiltYaw~=nil
-    if not s.riseFading and not ((forward or d.keepGrip) and s.handedOff and not d.tiltYaw) then Dive.face(ped,d,dt,want) end
+    if not s.riseFading and not ((forward or d.keepGrip or d.looseArm) and s.handedOff and not d.tiltYaw) then Dive.face(ped,d,dt,want) end
     if want then
         Gun.begin()
         if not s.aim then Gun.m.up_at=now() end
@@ -4914,4 +4956,4 @@ vise.on_unload(function()
         pcall(vise.storage.set, "settings", cfg)
     end
 end)
-vise.log("Slide 0.36.67 loaded, slides " .. tostring(cfg.slides) .. ", dives " .. tostring(cfg.dive))
+vise.log("Slide 0.36.70 loaded, slides " .. tostring(cfg.slides) .. ", dives " .. tostring(cfg.dive))

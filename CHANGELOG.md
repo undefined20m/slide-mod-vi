@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.36.70
+
+### Shootdodge: new get-ups
+
+This version changes how you get up from a dive, and how your gun arm moves while you do.
+
+**Dives are still experimental, so they are off by default.** To turn them on, open **F4 or Insert → Extensions & Custom Menus → Slide** and switch on **Enable dives**. Then double-tap **Space** while holding a direction. If you update and had already turned dives on, they stay on.
+
+- **Land running.** After a forward or side dive, keep holding the direction you dived in and don't aim. You push up from your hands, bring a knee under you and go straight into a run. Let go of the key just after landing and you stand up instead.
+- **Smoother push-up.** If you aim, let go or hold another direction, you still get up with the push-up. It no longer snaps upright just after a forward or side landing.
+- **Backward dives** now rise from further back, with a slower version of the slide's get-up.
+- **No more folded gun arm.** With a pistol, the arm used to fold up beside the shoulder as you got up from a backward dive. It now moves with your body. If you are aiming, it points where you aim.
+- **Better aim with VISE 0.9.7.** The wrist now turns to line the gun up with your aim during a dive. This correction had no visible effect before.
+- Getting up from a dive takes a little longer: 0.81 seconds at the default setting instead of 0.63. **Getting up (s)** still adjusts it.
+
+Slides work the same as in 0.36.67. All saved settings and controller bindings carry over.
+
+### Controllers
+
+**PlayStation controllers:** if yours does nothing in the mod, update VISE to 0.9.7. VISE 0.9.0 can miss controllers that VODKA passes to the game itself, such as the DualSense. In our test, VISE 0.9.7 detected a controller that 0.9.0 missed. We have not tested with a real DualSense, so please report whether yours works.
+
+### Known issues
+
+- Dives are still experimental. The latest dive changes were tested mostly on NPCs, so reports from normal play are welcome.
+- The gun can point away from the crosshair during a fast camera turn in a dive. Collisions can interrupt the landing.
+- After a rifle or empty-handed backward dive is cut short just after takeoff, the character can take a moment to straighten up.
+- Some PlayStation controllers are not detected on older VISE versions. Update VISE to 0.9.7. If the button still does nothing, look for “controller seen” in `vise.log` with detailed Slide logging enabled.
+- Some picked-up guns, including the Klose K17, can leave the hand without a visible arm swing during a slide. With detailed Slide logging enabled, look for “throw arm not guided” in `vise.log`.
+
 ## 0.36.67
 
 The mod is now called **Slide and Shootdodge**. The script is still `slide.luau`, so updating replaces the old version and keeps your settings.
