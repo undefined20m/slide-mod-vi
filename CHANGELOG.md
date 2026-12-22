@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.36.67
+
+The mod is now called **Slide and Shootdodge**. The script is still `slide.luau`, so updating replaces the old version and keeps your settings.
+
+### Shootdodge: new directional dives
+
+Dive in any direction, keep shooting and roll in mid-air to follow your view. Dives have been reworked since 0.36.26 and are the main addition in this version.
+
+**Dives are still experimental, so they are off by default.** To turn them on, open **F4 or Insert → Extensions & Custom Menus → Slide** and switch on **Enable dives**. Then double-tap **Space**. If you update and had already turned dives on, they stay on.
+
+- **Any direction.** Hold WASD on the second tap, including diagonals. You can also point the left stick at any angle while you double-tap Space on the keyboard. You can dive from a standstill.
+- **Turn the camera in mid-air.** You keep travelling in the direction you chose while the body rolls to follow your view, even past 180 degrees.
+- **Aim through the roll.** The gun arm follows the crosshair while the free arm trails for balance. Rifles are now aimed one-handed in a dive.
+- **Smoother flight.** Forward and side dives keep one pose from takeoff to landing, so the body no longer tilts or shakes halfway through. Dives build speed during the first step and stay lower, so they look less floaty.
+- **Backward dives** have their own smoother fall, land face up and use a shorter get-up. With a pistol, you keep your grip as you get up.
+- **Landings** wait for real ground contact and carry momentum into a short skid on clear, level ground. At the default setting, getting up takes 0.63 seconds. If you are already standing when you land, the get-up is skipped.
+- The arms no longer whip back when a side dive lands, and wrists bend less.
+- If a fall or a quick turn interrupts a dive, it resumes the pose instead of standing up in mid-air.
+- Fixed empty-handed backward dives that could leave the character lying on the ground.
+- Short dives onto level ground briefly prevent ragdoll at touchdown.
+
+As before, dives start native Focus automatically when the meter is charged and run at normal speed when it is empty.
+
+### Slides, controls and settings
+
+- Change the controller button, or switch the mod, slides and dives on or off, under **F4 or Insert → Extensions & Custom Menus → Slide**. The menu shows Xbox and PlayStation labels. You can also disable the controller button and keep your keyboard key.
+- Fixed a T-pose when running out of a slide.
+- Turning back as you get up releases the forward push, so you can change direction sooner.
+- Updating keeps all saved settings, including the dive switch, custom bindings and acceleration. Older saves with a 30% boost now keep it even if they have no distance setting.
+
+### Known issues
+
+- Dives are still experimental. The latest dive changes were tested mostly on NPCs, so reports from normal play are welcome.
+- The gun can point away from the crosshair during a fast camera turn in a dive. Collisions can interrupt the landing.
+- After a rifle or empty-handed backward dive is cut short just after takeoff, the character can take a moment to straighten up.
+- One player reported that Circle on a DualSense did not start a slide even though Ctrl worked. The cause is unknown. Check `vise.log` for the controller name and whether VISE registered the press.
+- Some picked-up guns, including the Klose K17, can leave the hand without a visible arm swing during a slide. With detailed Slide logging enabled, look for “throw arm not guided” in `vise.log`.
+
 ## 0.36.26
 
 - **Slides are on and dives are off by default.** Space keeps its normal jump behavior. To try directional dives, press **F4** or **Insert**, open **Slide** and turn on **Enable dives**.

@@ -1,4 +1,4 @@
--- Slide 0.36.26 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
+-- Slide 0.36.67 for GTA VI (game build 1.0.2.1), a Luau script for VISE 0.9.0 or newer.
 -- MIT licence, see slide/LICENSE.txt.
 --
 --   Run, then press Ctrl (B on a controller): you slide along the ground.
@@ -8,7 +8,7 @@
 -- walls and edges, sweep people off their feet, then get up with the move the game has for that, still going forward. Nothing you press cuts it short. You can
 -- aim and shoot during it: the slide lies on top of the game's own controls, which go on underneath, so it is the game that
 -- aims and shoots. It goes by the game's own time, so slow motion slows it down with everything else.
--- Settings: VISE menu (F4 / Insert), window "Slide". Saving this file reloads it in game.
+-- Settings: F4 / Insert, Extensions & Custom Menus, Slide. Advanced controls in the floating Slide window.
 
 local LOCOMOTION = "gameplay@locomotion@male_generic@"
 local SET = LOCOMOTION .. "terrain@sliding@normal@"
@@ -42,9 +42,10 @@ end
 DEFAULTS.slides, DEFAULTS.dive = true, false
 DEFAULTS.focus_slide = 20
 DEFAULTS.distance = 4.6 -- metres before getting up, zero uses the normal slowdown alone
-local cfg: { [string]: any } = {}
 local changed: number? = nil
 local saved = vise.storage.get("settings")
+-- Keep additional fields from other versions when either menu saves.
+local cfg: { [string]: any } = if type(saved) == "table" then table.clone(saved) else {}
 for k, v in DEFAULTS do
     cfg[k] = if type(saved) == "table" and type(saved[k]) == type(v) then saved[k] else v
 end
@@ -57,9 +58,6 @@ if not table.find(KEYS, cfg.key) then
 end
 if not table.find(PADS, cfg.pad) then
     cfg.pad = DEFAULTS.pad
-end
-if type(saved) == "table" and saved.distance == nil and math.abs(cfg.push - 1.30) < 0.001 then
-    cfg.push = DEFAULTS.push -- the old default: a jump to 1.3 times your speed looked like being pulled by the feet
 end
 cfg.focus_slide = math.clamp(cfg.focus_slide, 0, 50)
 cfg.distance = math.clamp(cfg.distance, 0, 20)
@@ -222,8 +220,8 @@ function Arms.real(h: any): boolean
     return type(h) == "string" and vise.native.handle_valid(h) and call("ENTITY::DOES_ENTITY_EXIST", "h->b", h) == true
 end
 
-function Arms.fetch(x: number, y: number, z: number)
-    if not cfg.aim or not cfg.arms or Arms.bad or Arms.thing or Arms.TRY[Arms.pick()].thing ~= true then
+function Arms.fetch(x: number, y: number, z: number, diving: boolean?)
+    if not cfg.aim or not cfg.arms or Arms.bad or Arms.thing or (not diving and Arms.TRY[Arms.pick()].thing ~= true) then
         return
     end
     Arms.tx, Arms.ty, Arms.tz, Arms.tat = x, y, z + 45, now()
@@ -274,11 +272,12 @@ function Arms.load()
 end
 
 local function ready(): boolean
-    local all = true
+    local all: boolean = true
+    local request = now() - asked > 1
     for _, d in { ENTER.dict, STYLES[1].dict, STYLES[2].dict, RISE.dict } do
         if anim("has_dict_loaded", d) ~= true then
             all = all and d == RISE.dict -- without that one you get up in a simple way
-            if now() - asked > 1 then
+            if request then
                 anim("request_dict", d)
             end
         end
@@ -286,7 +285,7 @@ local function ready(): boolean
     if cfg.aim and cfg.arms then
         Arms.load()
     end
-    if not all and now() - asked > 1 then
+    if not all and request then
         asked = now()
     end
     return all
@@ -394,7 +393,7 @@ function View.follow(ped: string, dt: number, want: boolean)
         lead*=1-t*t*(3-2*t)
         back=math.max(back,lead*(if slide.dive.key=="back" then 1.05 else 0.62))
         down=math.max(down,lead*0.36)
-        if slide.dive.key=="fwd" then
+        if slide.dive.key~="back" then
             -- A low boot can demand full pullback before the planted
             -- step has even finished. Ease both framing offsets together.
             local u=math.clamp((now()-slide.at)/0.25,0,1)
@@ -456,7 +455,7 @@ function View.drop()
     View.back, View.down, View.x, View.y, View.z = 0, 0, 0, 0, 0
 end
 
-function View.step(want: boolean)
+function View.step(want: boolean, release: number?)
     if want and not View.on then
         if call("CAMERA::IS_GAMEPLAY_CAM_RENDERING", "->b") == false and not View.cam then
             log_once("no wider view: some other camera is on")
@@ -469,35 +468,13 @@ function View.step(want: boolean)
         end
     elseif View.on and not want then
         View.copy(cfg.zoom)
-        call("CAMERA::RENDER_SCRIPT_CAMS", "b,b,i32,b,b,i32->", false, true, 350, true, false, 0)
+        call("CAMERA::RENDER_SCRIPT_CAMS", "b,b,i32,b,b,i32->", false, true, release or 350, true, false, 0)
         View.on, View.off_at = false, now()
     elseif View.cam then
         View.copy(cfg.zoom) -- also while it blends back
         if not View.on and now() - View.off_at > 0.5 then
             View.drop()
         end
-    end
-end
-
--- How fast you go, ten times a second, from the moment you get up (S: the game says you sprint).
-local Trace: any = { at = nil, next = 0, list = {} }
-
-function Trace.start(v: number)
-    Trace.at, Trace.next, Trace.list = now(), now(), { string.format("%.1f before |", v) }
-end
-
-function Trace.step(ped: string, mark: string)
-    if not Trace.at or now() < Trace.next then
-        return
-    end
-    Trace.next = now() + 0.1
-    local vx, vy = call("ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", ped, -1)
-    if type(vx) == "number" then
-        table.insert(Trace.list, string.format("%.1f%s%s", math.sqrt(vx * vx + vy * vy), if call("TASK::IS_PED_SPRINTING", "h->b", ped) == true then "S" else "", mark) .. (if #Trace.list % 4 == 1 then string.format("(%.1f)", call("TASK::GET_PED_DESIRED_MOVE_BLEND_RATIO", "h->f32", ped) or -1) else ""))
-    end
-    if now() - Trace.at > 2.4 then
-        detail("slide: speed every 0.1 s from getting up: " .. table.concat(Trace.list, " "))
-        Trace.at = nil
     end
 end
 
@@ -870,7 +847,7 @@ function Arms.around(ped: string, sx: number, sy: number, sz: number, dx: number
     local lx, ly, lz = bone_at(ped, L_SHOULDER)
     local hx, hy, hz = bone_at(ped, HIPS)
     local plain = not lx or not hx
-    local rx, ry, rz, ux, uy, uz = 0, 0, 0, 0, 0, 0
+    local rx: number, ry: number, rz: number, ux: number, uy: number, uz: number = 0, 0, 0, 0, 0, 0
     if not plain then
         rx, ry, rz = sx - lx, sy - ly, sz - lz -- your right
         local n = math.sqrt(rx * rx + ry * ry + rz * rz)
@@ -886,7 +863,7 @@ function Arms.around(ped: string, sx: number, sy: number, sz: number, dx: number
         return dx, dy, dz, dx * reach, dy * reach, dz * reach
     end
     local fx, fy, fz = uy * rz - uz * ry, uz * rx - ux * rz, ux * ry - uy * rx -- out of your chest
-    local r, f, u = dx * rx + dy * ry + dz * rz, dx * fx + dy * fy + dz * fz, dx * ux + dy * uy + dz * uz
+    local r: number, f: number, u: number = dx * rx + dy * ry + dz * rz, dx * fx + dy * fy + dz * fz, dx * ux + dy * uy + dz * uz
     if Arms.on then
         Arms.on.seen_from = { r, f, u }
     end
@@ -915,6 +892,13 @@ end
 function Arms.hand(ped: string, x: number, y: number, z: number, dx: number, dy: number, dz: number)
     local t = Arms.TRY[Arms.on.try]
     local fade = if Arms.on.rise then 285 else 200
+    local rolling = Arms.on.dive and slide and slide.dive and (slide.dive.sideSign or slide.dive.key=="fwd") and not slide.rise
+    -- Clear the old world target before the landing arm plants.
+    if rolling and not Arms.on.long then fade=85 end
+    if Arms.on.dive and slide and slide.dive and slide.dive.key=="fwd" and slide.dive.rollAt then
+        fade=150
+    end
+    if Arms.on.dive and slide and slide.dive and slide.dive.key=="back" then fade=95 end
     -- A fixed target quickly winds up behind a running shoulder. Finish
     -- the IK fade inside the grip blend before the next running stride.
     if slide and not slide.dive and slide.sprint and (not slide.rise or slide.runningRise) and Arms.on.low and not Arms.on.toss then
@@ -922,13 +906,13 @@ function Arms.hand(ped: string, x: number, y: number, z: number, dx: number, dy:
     end
     if t.world or not Arms.thing then
         -- Cover the first frames while the rotating target is still loading.
-        call("PED::SET_IK_TARGET", "h,i32,h,i32,v3,i32,i32,i32->", ped, 4, Arms.NOBODY, -1, x, y, z, 2, 60, fade)
+        call("PED::SET_IK_TARGET", "h,i32,h,i32,v3,i32,i32,i32->", ped, 4, Arms.NOBODY, -1, x, y, z, 2, if rolling then 32 else 60, fade)
         return
     end
     Arms.aim_thing(Arms.thing, dx, dy, dz)
     local ox, oy, oz = call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS", "h,v3->v3", Arms.thing, x, y, z)
     if type(ox) == "number" then
-        call("PED::SET_IK_TARGET", "h,i32,h,i32,v3,i32,i32,i32->", ped, 4, Arms.thing, -1, ox, oy, oz, t.flags, 100, fade)
+        call("PED::SET_IK_TARGET", "h,i32,h,i32,v3,i32,i32,i32->", ped, 4, Arms.thing, -1, ox, oy, oz, t.flags, if rolling then 32 else 100, fade)
     end
 end
 
@@ -1379,6 +1363,10 @@ function Gun.low(ped: string, dt: number, rising: boolean?)
     end
 end
 
+function Gun.earlyAim(s: Slide): boolean
+    return s.rise~=nil and s.dive~=nil and (s.dive.key=="fwd" or s.dive.keepGrip==true)
+end
+
 function Gun.step(ped: string, s: Slide, z: number, dt: number)
     local m = Gun.m
     s.aimed += dt
@@ -1393,7 +1381,8 @@ function Gun.step(ped: string, s: Slide, z: number, dt: number)
     m.shots += if shooting then 1 else 0
     m.trigger += if vise.input.is_down("LMB") or vise.input.pad_is_down("RT") then 1 else 0
     local nativeAim = call("PLAYER::IS_PLAYER_FREE_AIMING", "i32->b", call("PLAYER::PLAYER_ID", "->i32") or 0) == true
-    if s.dive and (nativeAim or (shooting and s.rise and now()-s.rise>=s.dive.recovery*AIM_HANDOFF)) then
+    local earlyAim=Gun.earlyAim(s)
+    if s.dive and (nativeAim or earlyAim or (shooting and s.rise and now()-s.rise>=s.dive.recovery*AIM_HANDOFF)) then
         s.dive.pressGun=nil
         if shooting then
             s.dive.lastGun=gun
@@ -1407,9 +1396,10 @@ function Gun.step(ped: string, s: Slide, z: number, dt: number)
     if s.rise and not s.handedOff then
         local elapsed = now() - s.rise
         local duration=if s.dive then s.dive.recovery else cfg.rise
-        s.nativeSince = if nativeAim and elapsed >= duration * AIM_HANDOFF then s.nativeSince or now() else nil
-        if s.nativeSince and now() - s.nativeSince >= 0.10 and elapsed >= duration * 0.78 then
+        s.nativeSince = if nativeAim and (earlyAim or elapsed >= duration * AIM_HANDOFF) then s.nativeSince or now() else nil
+        if s.nativeSince and (if earlyAim and s.dive.key=="fwd" then now()-s.nativeSince>=0.04 else now()-s.nativeSince>=0.10 and elapsed>=duration*0.78) then
             s.handedOff = true
+            if earlyAim then s.dot=false end
             if Arms.on then Arms.on.normal = true end
             detail(string.format("slide: wrist handed to normal aim %.2f s into rise (%.2f s stable)", elapsed, now() - s.nativeSince))
         end
@@ -1474,7 +1464,7 @@ end
 function Gun.done(ped: string, s: Slide)
     local m = Gun.m
     Gun.m = nil
-    Arms.stop(ped, 0.25)
+    Arms.stop(ped, if s.dive and s.dive.keepGrip then 0.12 else 0.25)
     if not m or m.time < 0.05 then
         return
     end
@@ -1741,14 +1731,35 @@ function Pick.row(key: string, label: string): boolean
     return false
 end
 
-local function over(ped: string, s: Slide, why: string, out: number?)
-    slide, ended = nil, now()
-    local e = s.early
-    if e and #e.body > 0 then
-        detail(string.format("slide: start, m/s along it every 0.05 s, ran %.1f before: body %s | hips %s", s.run,
-            table.concat(e.body, " "), table.concat(e.hips, " ")))
+-- A short landing guard belongs to one actor. Release it even if the
+-- dive is interrupted, the character changes or the script unloads.
+local function releaseLanding(d: any)
+    if d and d.guardPed then
+        call("PED::SET_PED_CAN_RAGDOLL","h,b->",d.guardPed,true)
+        d.guardPed=nil
     end
+end
+
+-- Restore the last heading without the temporary side roll, including
+-- when a wall, a menu change or a reload ends flight before the blend.
+local function levelDive(ped: string,d: any)
+    if d and d.tiltYaw then
+        call("ENTITY::SET_ENTITY_ROTATION","h,v3,i32,b->",ped,0,0,d.tiltYaw,2,true)
+        d.tiltYaw=nil
+    end
+end
+
+local function over(ped: string, s: Slide, why: string, out: number?)
+    releaseLanding(s.dive)
+    levelDive(ped,s.dive)
+    if LOG_DETAILS and s.dive and s.dive.maxRoll then
+        detail(string.format("slide: %s camera travel %.1f deg, peak body roll %.1f deg, flight restores %d, pre-landing camera %.1f deg, continuous roll %.1f deg",
+            s.dive.key,math.deg(s.dive.cameraTravel or 0),math.deg(s.dive.peakTilt or 0),s.dive.restores or 0,math.deg(s.dive.airTravel or 0),math.deg(s.dive.travelPeak or 0)))
+    end
+    slide, ended = nil, now()
     local d = s.dive
+    if d and d.fillAt then d.fill(ped,d,true) end
+    if d and d.filler then anim("stop",ped,d.filler,"turn_0",1/0.16) end
     if d and d.health then
         local hp=call("ENTITY::GET_ENTITY_HEALTH","h->i32",ped)
         if type(hp)=="number" then
@@ -1756,39 +1767,21 @@ local function over(ped: string, s: Slide, why: string, out: number?)
         end
     end
     if d and d.x0 then
-        if d.minReach then
-            detail(string.format("slide: forward measured gun reach %.2f to %.2f m, left sweep %.2f m",
-                d.minReach,d.maxReach,(d.maxLeft or 0)-(d.minLeft or 0)))
-        end
-        if d.lineN then
-            detail(string.format("slide: forward extension, head above hips mean %.2f m, lowest %.2f m, chest above hips mean %.2f m (%d frames)",
-                d.headSum/d.lineN,d.headMin,d.chestSum/d.lineN,d.lineN))
-        end
-        if d.hipAir then
-            detail(string.format("slide: %s hips above ground at 0.40/0.55/0.70 s: %.2f / %.2f / %.2f m",
-                d.key,d.hipAir,d.hipGlide or -1,d.hipLand or -1))
-        end
         if d.kneeMin then
             detail(string.format("slide: %s leg clearance %.3f m minimum, rise %s, support %.2f s",
                 d.key,d.kneeMin,if d.riseMin then string.format("%.3f m",d.riseMin) else "not sampled",d.supportTime or 0))
         end
-        if d.wristN then
-            detail(string.format("slide: %s wrist relative to head, mean %.2f m, peak %.2f m, above head %d/%d frames",
-                d.key,d.wristSum/d.wristN,d.wristPeak,d.wristHigh,d.wristN))
-        end
         if d.key=="back" then
-            detail(string.format("slide: back approach %.2f m, peak wrong-way travel %.2f m",d.approach,d.wrongWay or 0))
+            detail(string.format("slide: back approach %.2f m, peak wrong-way travel %.2f m, minimum flight lean after 0.30 s %.1f deg, transfers %d",
+                d.approach,d.wrongWay or 0,d.minFlightLean or -1,d.rebinds or 0))
         end
         if d.flight then
             if d.impact then
                 detail(string.format("slide: %s contact at %.3f s, speed %.2f m/s, stopped after %.2f m",
                     d.key,d.impact,d.contactSpeed,(d.stoppedAt or d.along)-d.impactAt))
             end
-            detail(string.format("slide: %s peak lift %.2f m, airborne %.2f s, mid-flight torso along %.2f m, across %.2f m",
-                d.key,d.peak or 0,d.airtime or 0,d.midAlong or 0,d.midCross or 0))
+            detail(string.format("slide: %s lift %.2f m, airborne %.2f s, peak lean %.0f deg",d.key,d.peak or 0,d.airtime or 0,d.lean or 0))
         end
-        detail(string.format("slide: %s torso peak lean %.0f deg, along %.2f, across %.2f, hip drop %.2f m, mask %s",
-            d.key,d.lean or 0,d.forward or 0,d.side or 0,d.drop or 0,tostring(d.mask)))
         detail(string.format("slide: %s dive path %.2f m, peak drift %.2f m, heading error %.1f deg, aim pose %s, barrel %.1f deg (%d samples)",
             d.key,d.along or 0,d.drift or 0,(d.errorSum or 0)/math.max(1,d.frames or 0),tostring(d.poseSeen),
             (d.angleSum or 0)/math.max(1,d.samples or 0),d.samples or 0))
@@ -1801,17 +1794,8 @@ local function over(ped: string, s: Slide, why: string, out: number?)
         -- A stop takes 1 / seconds: "out" is in seconds, so 0.24 held a released dive in its pose for 4 s.
         anim("stop", ped, s.dict, s.clip, 1 / math.max(out or 0.5, 0.03))
     end
-    detail(string.format("slide: %.1f m in %.2f s, from %.1f to %.1f m/s, went %.0f %% of the way it should (%s%s%s): %s", s.went, now() - s.at, s.v0, s.v,
-        100 * s.went / math.max(s.wished, 0.01), if s.step then "moved step by step" else "pushed", (if s.rise then string.format(", got up in %.2f s", now() - s.rise) else "") .. (if s.loop then ", with the looping move" else if s.again > 0 then string.format(", move started %d times again", s.again) else "")
-            .. (if s.shaken > 0 then string.format(", stumble cut short %d times", s.shaken) else "")
-            .. (if s.seen then string.format(", move on after %.2f s", s.seen) else ", move never seen")
-            .. (if s.cut then ", " .. s.cut else ""),
-        if call("PED::IS_PED_DUCKING", "h->b", ped) == true then ", crouched after it" else "", why))
-    local real = vise.time.clock() - s.real
-    if real > (now() - s.at) * 1.15 + 0.05 then
-        detail(string.format("slide: slow motion or a pause in it: %.1f s by the clock, %.1f s of game time", real, now() - s.at))
-    end
-    detail(string.format("slide: crosshair in %d pictures, gun in hand: %s, the view moved up to %.2f m", s.drawn, tostring(s.dot), View.most or 0))
+    detail(string.format("slide: %.1f m in %.2f s, speed %.1f to %.1f m/s, view offset %.2f m, %s",
+        s.went,now()-s.at,s.v0,s.v,View.most or 0,why))
     View.most = 0
     Gun.done(ped, s)
     Focus.stop(ped)
@@ -1866,9 +1850,15 @@ local function start(ped: string, x: number, y: number, z: number, dive: any?)
     local move = dive or ENTER
     -- Start with the planted stride. The flight pose follows the push.
     local r = anim("play", ped, move.dict, move.clip, {
-        blend_in = if not dive then 0.12 elseif dive.key=="back" then 0.23 else 0.145,
+        -- Blend the planted stride into the clip without replaying its windup.
+        blend_in = if not dive then 0.12 elseif dive.key=="back" then 0.52 else 0.29,
         blend_out = 0.3, rate = if dive then dive.rate else cfg.rate, hold_last_frame = true,
         start_phase = if dive then dive.entry else nil,
+        -- The body plays above the movement track, so nothing shows when the
+        -- game takes that track back in midair. Don't play the same clip on
+        -- both: a stop only reaches one, and the player stays on the floor.
+        secondary_flags = if not dive then nil elseif dive.key=="back" and (dive.bodyOnly or dive.backGrip) then 0 else 1,
+        ik_flags = if dive then dive.looseLegs else nil,
     })
     if type(r) ~= "table" or r.status == "unavailable" then
         log_once("the slide move can't be played")
@@ -1888,7 +1878,7 @@ local function start(ped: string, x: number, y: number, z: number, dive: any?)
         played = 0, again = 0, base = { 0, 0, 0 }, shaken = 0, heading = call("ENTITY::GET_ENTITY_HEADING", "h->f32", ped), rise = nil,
     }
     if armed(ped) then
-        Arms.fetch(x, y, z)
+        Arms.fetch(x, y, z,dive~=nil)
     end
 end
 
@@ -2073,8 +2063,9 @@ local function get_up(ped: string, s: Slide, why: string)
         over(ped, s, why)
         return
     end
-    -- For an ordinary sprint exit, let the running task animate the
-    -- shoulders and hands. Only the legs need the get-up layer.
+    -- Release the grip before a moving get-up. A legs-only mask leaves
+    -- both arms in the bind pose once the underlying slide fades out.
+    -- Use the complete clip and blend back into the player's stride.
     local running = s.sprint and moving() and not s.aim and (s.backstep or 0) < 0.35
         and now() >= (Arms.throwUntil or -1) and Arms.on and Arms.on.low and not Arms.on.toss
     local keepHand = Arms.on and Arms.on.bare or now() < (Arms.throwUntil or -1)
@@ -2089,7 +2080,6 @@ local function get_up(ped: string, s: Slide, why: string)
     local r = anim("play", ped, RISE.dict, RISE.clip, {
         blend_in = 0.3, blend_out = 0.45, rate = RISE.rate,
         secondary = if s.under then true else nil, movable = if s.under then true else nil,
-        filter = if running then "lowerbody_filter" else nil,
     })
     if type(r) ~= "table" or r.status == "unavailable" then
         over(ped, s, why)
@@ -2099,7 +2089,7 @@ local function get_up(ped: string, s: Slide, why: string)
         end_old(ped, s)
         Gait.hold(ped)
         anim("stop", ped, old_dict, old_clip, 1 / 0.32)
-        detail("slide: running get-up, native arms")
+        detail("slide: full-body running get-up")
     elseif s.under then
         end_old(ped, s)
         s.old = { dict = old_dict, clip = old_clip, at = now() + 0.32 }
@@ -2108,7 +2098,6 @@ local function get_up(ped: string, s: Slide, why: string)
     if Arms.on then
         Arms.on.rise = s.rise
     end
-    Trace.start(s.run)
 end
 
 -- A car in the way: an open door is thin and can be beside the middle of you, where one line ahead goes past it. So: left,
@@ -2132,44 +2121,55 @@ local function car_ahead(ped: string, s: Slide, x: number, y: number, z: number,
 end
 
 -- Buffer the first tap so a jump or roll cannot start before the dive.
-local Dive: any = {
-    gravity=15.0, skid=0.24, drive=0.055,
+local Dive: any
+Dive = {
+    gravity=15.0, skid=0.38, drive=0.055,
     jump=vise.joaat("INPUT_JUMP"),
     roll=vise.joaat("INPUT_DIVE"),
-    -- front_03 extends both legs and swings the free arm forward in a
-    -- single motion. It finishes face down and never starts a get-up.
+    -- jump_rf carries the right-foot plant through the apex. The low
+    -- variant stays close to level before the head-first descent.
+    -- Explorer 58017.5 at 2/15 leaves the support fingers relaxed.
+    sideAim="gameplay@combat@weapon@pistol@targetswitch@low_intensity@rh",
+    sideClip="aim_0_var_07",
+    lunge="gameplay@traversal@generic@jump@swim@normal@stand@head_first@run@low",
     belly="gameplay@ai_getup@male_generic@enter@to_prone",
-    bellyClip="front_03",bellyPhase=0.025,bellyRate=1.06,
-    prone=LOCOMOTION.."normal@prone@transition@run_to_prone_run",
+    supine=LOCOMOTION.."combat@prone_back@idle",
+    rearStand=SET.."exit@idle",
     stand=LOCOMOTION.."combat@prone_front@getup@to_idle",
     walk=LOCOMOTION.."combat@prone_front@getup@to_walk",
     run=LOCOMOTION.."combat@prone_front@getup@to_run",
     sets = {
-    -- Only use the opening weight shift, before the knees fold under.
-    fwd = {clip="transition_l",rate=1.0,speed=8.65,entry=0.048},
-    left = {clip="transition_l_turn_l1",rate=1.14,speed=7.55,entry=0.048},
-    right = {clip="transition_r_turn_r1",rate=1.14,speed=7.55,entry=0.048},
-    back = {clip="enter_back_left_-180",rate=0.69,speed=7.55,entry=0.40},
+    -- Keep the running plant for jump_rf and blend into the supine pose for back.
+    fwd = {clip="jump_rf",rate=1.13,speed=7.95,entry=0.267},
+    left = {clip="jump_rf",rate=1.13,speed=7.55,entry=0.267},
+    right = {clip="jump_rf",rate=1.13,speed=7.55,entry=0.267},
+    back = {clip="idle",rate=0.86,speed=7.55,entry=0.03},
 } }
 
 function Dive.reset()
     Dive.tap, Dive.pending = nil, nil
 end
 
-function Dive.direction(yaw: number): (string,number,number)
-    local down = vise.input.is_down
-    local side = (if down("D") then 1 else 0) - (if down("A") then 1 else 0)
-    local forward = if down("S") and not down("W") then -1 else 1
-    local x,y = -math.sin(yaw),math.cos(yaw)
-    if side ~= 0 then
-        return if side < 0 then "left" else "right", side*y, -side*x
+-- Sample camera-relative input once. The normalized vector, rather
+-- than the choice of pose, determines travel and obstruction checks.
+function Dive.direction(yaw: number): (string,number,number,number)
+    local i=vise.input
+    local side=(if i.is_down("D") then 1 else 0)-(if i.is_down("A") then 1 else 0)
+    local ahead=(if i.is_down("W") then 1 else 0)-(if i.is_down("S") then 1 else 0)
+    if side==0 and ahead==0 then
+        side,ahead=i.pad_axis("LX"),i.pad_axis("LY")
+        if side*side+ahead*ahead<0.30^2 then side,ahead=0,1 end
     end
-    return if forward < 0 then "back" else "fwd", forward*x, forward*y
+    local bearing=math.atan2(-side,ahead)
+    local angle=math.abs(bearing)
+    local key=if angle<=math.pi/8 then "fwd" elseif angle>=7*math.pi/8 then "back"
+        elseif side<0 then "left" else "right"
+    return key,-math.sin(yaw+bearing),math.cos(yaw+bearing),bearing
 end
 
 function Dive.load()
     Arms.load()
-    for _,dict in {Dive.belly,Dive.prone,Dive.stand,Dive.walk,Dive.run} do
+    for _,dict in {Dive.lunge,Dive.belly,Dive.supine,Dive.rearStand,Dive.stand,Dive.walk,Dive.run,Dive.sideAim} do
         if anim("has_dict_loaded",dict)~=true then anim("request_dict",dict) end
     end
     ready()
@@ -2187,20 +2187,137 @@ function Dive.ease(t: number): number
     return t*t*(3-2*t)
 end
 
--- The lateral prone variants only turn a few degrees by themselves. Rotate
--- the long axis of the falling body into travel while retaining a separate
--- sight bearing for the hand. Unwind only once the knees are under the body.
+-- Heading follows the launch vector. Camera motion around that vector
+-- belongs to the roll, until the player turns to face the view on rising.
 function Dive.bank(d: any,age: number): number
-    if d.key=="fwd" and d.rollAt then
-        -- This clip carries the head about 20 degrees to the left before
-        -- straightening. Take out most of that drift, leaving the natural
-        -- twist between the hips and shoulders. The sight stays independent.
-        local t=age-d.rollAt
-        return -math.rad(15)*Dive.ease((t-0.04)/0.22)*(1-Dive.ease((t-0.34)/0.30))
+    local bearing=d.bearing or (if d.key=="back" then math.pi else (d.sideSign or 0)*math.pi/2)
+    local out=if d.rearRise then 1-Dive.ease(((d.recovering or 0)-0.16)/0.55)
+        else 1-Dive.ease(((d.recovering or 0)-0.015)/0.47)
+    -- Interpolate from the actual stance. Snapping to camera yaw first
+    -- makes a strafing player twist twice before leaving the ground.
+    local start=(d.startYaw or d.yaw)-d.yaw
+    if d.key=="back" then
+        local target=Dive.wrap(bearing-math.pi)
+        -- prone_back already faces up with the feet toward the camera aim.
+        return (target+Dive.wrap(start-target)*(1-Dive.ease(age/0.21)))*out
     end
-    if not d.sideSign then return 0 end
-    local out=1-Dive.ease(((d.recovering or 0)-0.015)/0.50)
-    return d.sideSign*math.rad(78)*Dive.ease((age-0.045)/0.32)*out
+    local swing=0.30+0.11*Dive.ease((math.abs(bearing)-1.57)/1.18)
+    local open=if d.key=="fwd" then Dive.ease(age/0.235) else Dive.ease((age-0.025)/swing)
+    local turn=bearing+Dive.wrap(start-bearing)*(1-open)
+    local unwind=if d.rollAt then Dive.ease((age-d.rollAt-0.075)/0.24) else 0
+    local trim=math.rad(6)*Dive.ease((age-0.15)/0.26)*(1-unwind)
+    local delta=turn-trim-((d.look or d.yaw)-d.yaw)
+    if out==1 then return delta end
+    -- Keep one continuous return path even if the view crosses +/-180.
+    d.returnYaw=(d.returnYaw or 0)+Dive.wrap(delta-(d.returnYaw or 0))
+    return d.returnYaw*out
+end
+
+-- Finish across the rear seam only if the body has already reached it.
+-- A fast camera sweep alone must never queue an extra shoulder roll.
+function Dive.exitRoll(d: any): number?
+    if d.overDrop or d.lowCeiling or not d.look or not d.yaw then return nil end
+    local bank=d.appliedTilt or 0
+    if math.abs(bank)<math.rad(165) then return nil end
+    local sign=if bank>0 then 1 else -1
+    if sign*(d.rollSpeed or 0)<0 then return nil end
+    if math.abs(bank)>=math.rad(178) or sign*(d.rollSpeed or 0)>math.rad(35) then return sign end
+    return nil
+end
+
+-- With the feet nearest the viewer, positive rotation around the flight
+-- axis is clockwise. A left camera turn therefore exposes the chest left.
+function Dive.tilt(d: any,age: number,dt: number): number
+    if d.key=="back" or d.lowCeiling then return 0 end
+    local arc=d.flight
+    local push=if arc then arc.at else nil
+    if not push and not d.inAir and not d.tiltAt then return 0 end
+    d.tiltAt=d.tiltAt or math.max(0.105,(push or age)+0.015)
+    local previous=d.roll or 0
+    -- Use measured clearance on descent. A ledge must not start a timed
+    -- return while the player is still flying above the lower surface.
+    local descending=arc and push and arc.duration and age>push+0.45*(arc.duration-push)
+    local gap=d.clearance or math.huge
+    -- Unbank while there is still clearance for the lower shoulder.
+    -- A curb can arrive before the predicted end of the arc.
+    local margin=if d.sideSign and not d.overDrop then 0.25 else 0.10
+    if not d.levelAt and (d.impact or d.rollAt or (descending and gap<margin and gap<(d.lastGap or gap))) then
+        d.levelAt=age
+        if not d.rollAt then d.through=Dive.exitRoll(d) end
+        d.touchBank=d.touchBank or d.appliedTilt or 0
+        -- Level from where the body is, not from where a held roll was going.
+        d.levelFrom=Dive.wrap(if d.rollHeld then (d.appliedTilt or 0) else previous)
+        if math.abs(d.levelFrom+math.pi)<1e-5 and previous>0 then d.levelFrom=math.pi end
+        -- Spread the side roll over the plant. The shoulder clip also
+        -- turns the chest, so a fast root return doubles its rotation.
+        d.levelDuration=(if d.sideSign then 0.34 else 0.23)+0.10*(d.rear or 0)
+        if d.through then
+            -- Start from the actual commanded rotation, including side
+            -- compensation. Interpolate in continuous space until flat.
+            d.levelFrom=d.appliedTilt
+            d.levelDuration=math.clamp((2*math.pi-math.abs(d.levelFrom))/math.rad(675),0.275,0.365)
+        end
+        d.levelElapsed=0
+    elseif d.levelAt then
+        d.levelElapsed=age-d.levelAt
+    end
+    d.lastGap=gap
+    if d.levelAt then
+        local t=math.min(1,d.levelElapsed/d.levelDuration)
+        if d.through then
+            local slope=math.clamp(d.through*(d.rollSpeed or 0)*d.levelDuration/(2*math.pi-math.abs(d.levelFrom)),0,1)
+            local fraction=Dive.ease(t)+slope*t*(1-t)^2
+            d.roll=d.levelFrom+(d.through*2*math.pi-d.levelFrom)*fraction
+        else
+            d.roll=d.levelFrom*(1-Dive.ease(t))
+        end
+    else
+        -- Track continuous turns. A yaw of 181 degrees is further along
+        -- the same roll, even if the camera reports it as -179 degrees.
+        d.airTravel=d.cameraTravel
+        local target=d.look-d.yaw-d.bearing
+        -- The camera and target are already unwrapped. Do not snap the
+        -- last few degrees to 180 or the shoulders stall at the seam.
+        local open=Dive.ease((age-d.tiltAt)/0.28)
+        local goal=target*open
+        -- Smooth angular velocity as well as angle. Fast camera reversals
+        -- should not flip the shoulder direction in a single Focus frame.
+        -- Critically damped tracking in unwrapped space. Integrate the
+        -- spring analytically so low FPS and Focus have the same response.
+        local rate=23
+        local delta=previous-goal
+        local velocity=d.rollSpeed or 0
+        local slope=velocity+rate*delta
+        local decay=math.exp(-rate*dt)
+        local limit=math.rad(510)
+        local step=(delta+slope*dt)*decay-delta
+        d.roll=previous+math.clamp(step,-limit*dt,limit*dt)
+        d.rollSpeed=math.clamp((velocity-rate*slope*dt)*decay,-limit,limit)
+    end
+    d.rear=Dive.ease((-math.cos(d.roll)-0.12)/0.76)
+    d.maxRoll=math.max(d.maxRoll or 0,math.abs(Dive.wrap(d.roll)))
+    -- Compensate for automatic levelling at the sides. The correction
+    -- vanishes at the rear, keeping the same orientation across the seam.
+    local angle=Dive.wrap(d.roll)
+    if d.through and d.levelAt then return angle end
+    -- Keep the lower gun shoulder clear of the floor on a right dive.
+    -- Taper the bank continuously at both ends of a camera sweep.
+    local extra=if angle<0 then (if d.sideSign then -5 else 27) elseif d.key=="right" then (if d.openShoulders then -5 else -18) else 21
+    return angle+math.rad(extra)*math.sin(angle)
+end
+
+-- Keeps the flight pose up from takeoff to touchdown. Apart from Dive, which
+-- has reached the size the type checker can handle.
+local Air: any = {}
+
+-- The game only lets go of a body that is already leaning when its feet
+-- leave the ground. An upright one stays attached and is thrown sideways
+-- by the first real roll. Two degrees are enough, and fade into the roll.
+function Air.lean(d: any,tilt: number): number
+    if (d.dict~=Dive.lunge and d.key~="back") or d.levelAt or d.impact or d.lowCeiling then return 0 end
+    local start: number=Dive.ease((now()-d.launch-0.015)/0.06)
+    local rest: number=1-Dive.ease(math.abs(tilt)/math.rad(14))
+    return (if d.key=="left" then -1 else 1)*math.rad(2)*start*rest
 end
 
 function Dive.face(ped: string,d: any,dt: number,want: boolean)
@@ -2212,6 +2329,7 @@ function Dive.face(ped: string,d: any,dt: number,want: boolean)
     local fx,fy=call("ENTITY::GET_ENTITY_FORWARD_VECTOR","h->v3",ped)
     if type(fx)~="number" or fx*fx+fy*fy<0.01 then return end
     local facing=math.atan2(-fx,fy)
+    if dt==0 and not d.startYaw then d.startYaw=facing end
     if not d.unit then
         local h=call("ENTITY::GET_ENTITY_HEADING","h->f32",ped)
         if type(h)=="number" and math.abs(h)>0.05 then
@@ -2221,20 +2339,86 @@ function Dive.face(ped: string,d: any,dt: number,want: boolean)
         end
     end
     d.look=d.look or d.yaw
-    if want then
+    -- The camera can move at real speed during Focus, including without ADS.
+    local t=vise.time.clock()
+    local viewDt=math.clamp(math.max(dt,t-(d.viewAt or t)),0,0.05)
+    d.viewAt,d.viewDt=t,viewDt
+    if want or d.key~="back" then
         local _,_,yaw=call("CAMERA::GET_GAMEPLAY_CAM_ROT","i32->v3",2)
         if type(yaw)=="number" then
             if math.abs(yaw)>6.4 then yaw=math.rad(yaw) end
-            local limit=math.rad(340)*dt
-            d.look+=math.clamp(Dive.wrap(yaw-d.look),-limit,limit)
+            local tracking=d.key~="back" and (d.recovering or 0)==0
+            local limit=if tracking then math.rad(840)*viewDt else math.rad(340)*dt
+            local response=if tracking then 1-math.exp(-30*viewDt) else 1
+            -- Unwrap against the last camera sample before rate limiting.
+            -- The smoothed pose can be more than half a turn behind during
+            -- a fast mouse sweep. It cannot tell which way the view moved.
+            local raw=d.cameraYaw or d.yaw
+            local step=Dive.wrap(yaw-raw)
+            d.cameraYaw=raw+step
+            local delta=if tracking then d.cameraYaw-d.look else Dive.wrap(yaw-d.look)
+            d.look+=math.clamp(delta*response,-limit,limit)
+            d.cameraTravel=math.max(d.cameraTravel or 0,math.abs(d.cameraYaw-d.yaw))
         end
     end
+    -- Setting heading even once per frame cancels the rotation in the
+    -- directional get-up. Keep tracking aim but leave the feet to the clip.
+    if d.nativeTurn then return end
     local bank=Dive.bank(d,now()-d.launch)
     if dt>0 then
         d.frames=(d.frames or 0)+1
         d.errorSum=(d.errorSum or 0)+math.deg(math.abs(Dive.wrap(facing-d.look-bank)))
     end
-    call("ENTITY::SET_ENTITY_HEADING","h,f32->",ped,Dive.wrap(d.look+bank)*(d.unit or 1))
+    local yaw=Dive.wrap(d.look+bank)
+    local tilt=Dive.tilt(d,now()-d.launch,viewDt)
+    if d.dict==Dive.lunge and not d.impact then
+        -- A roll around the travel axis becomes a head-first flip if the
+        -- underlying pose has reverted to standing. Only bank once the
+        -- spine extends along that axis. Keep tracking the camera while
+        -- the shoulders settle or an animation task is being replaced.
+        local lean=d.currentLean or 0
+        -- A dropped playing flag can precede the new task by one tick.
+        -- Hold the existing bank through that tick while the torso is flat.
+        local ready=(d.flightActive or d.holdBank) and lean>=55 and lean<=120
+        local allowance=d.rollAllowance or 0
+        -- Limit the continuous roll. Past 180 degrees the wrapped angle
+        -- changes sign, and limiting that threw the shoulders to the
+        -- opposite side whenever the camera had outrun the limit.
+        local turn=d.roll or 0
+        local full=tilt+turn-Dive.wrap(turn)
+        local limit=if ready then (if d.holdBank then allowance else math.max(math.pi,math.abs(full))) else 0
+        if ready and d.levelAt and allowance>=math.pi then allowance=math.max(allowance,math.abs(full)) end
+        local step=dt*math.rad(if ready then 650 elseif d.sideSign then 900 else 1500)
+        allowance+=math.clamp(limit-allowance,-step,step)
+        if lean>125 or lean<30 then allowance=0 end
+        d.rollAllowance=allowance
+        d.rollHeld=math.abs(full)>allowance+0.01
+        tilt=Dive.wrap(math.clamp(full,-allowance,allowance))
+    end
+    if d.levelAt then
+        -- Never apply roll that the spine guard suppressed during flight.
+        -- A lost landing pose must not flip a standing player on contact.
+        if d.currentLean and (d.currentLean<30 or d.currentLean>125) then d.landingLimit=0 end
+        local remaining=d.landingLimit or math.abs(d.appliedTilt or tilt)
+        if d.through and remaining>0 then remaining=math.pi end
+        tilt=math.clamp(tilt,-remaining,remaining)
+        d.landingLimit=math.abs(tilt)
+    end
+    if LOG_DETAILS then
+        d.turnTravel=(d.turnTravel or 0)+Dive.wrap(tilt-(d.appliedTilt or 0))
+        d.travelPeak=math.max(d.travelPeak or 0,math.abs(d.turnTravel))
+    end
+    d.appliedTilt=tilt
+    tilt+=Air.lean(d,tilt)
+    d.peakTilt=math.max(d.peakTilt or 0,math.abs(tilt))
+    if math.abs(tilt)>0.001 or d.tiltYaw then
+        -- SET_ENTITY_ROTATION takes radians regardless of heading units.
+        local rolling=math.abs(tilt)>0.001
+        call("ENTITY::SET_ENTITY_ROTATION","h,v3,i32,b->",ped,0,if rolling then tilt else 0,yaw,2,true)
+        d.tiltYaw=if rolling then yaw else nil
+    else
+        call("ENTITY::SET_ENTITY_HEADING","h,f32->",ped,yaw*(d.unit or 1))
+    end
 end
 
 -- Convert a world-space rotation axis into a bone's current local axes.
@@ -2319,13 +2503,207 @@ function Dive.rifle(ped: string,arm: any,dt: number,x: number,y: number,z: numbe
     Arms.hand(ped,x,y,z,-math.sin(yaw)*math.cos(pitch),math.cos(yaw)*math.cos(pitch),math.sin(pitch))
 end
 
--- Keep the target inside the shoulder's reach as the torso rolls. The mask
--- provides the finger pose. A close hand target follows the current shoulder,
--- with no travel prediction or carry-to-aim pose switch.
+-- Fold a free arm toward the knees when looking back. Leave the
+-- opposite arm and rifle support hand to their weapon-specific targets.
+function Dive.balance(ped: string,d: any,arm: number,x: number,y: number,z: number,dx: number,dy: number,dz: number)
+    local wx,wy,wz=bone_at(ped,if arm==3 then L_HAND else R_HAND)
+    if not wx then return end
+    if d.key=="back" then
+        local k=d.backReach or 0
+        local side=if arm==3 then -1 else 1
+        local out=side*(0.10+0.15*k)
+        local along=0.16+0.12*k
+        call("PED::SET_IK_TARGET","h,i32,h,i32,v3,i32,i32,i32->",ped,arm,Arms.NOBODY,-1,
+            x+dy*out+dx*along,y-dx*out+dy*along,math.max(z-0.11+0.07*k,(d.floorZ or -math.huge)+0.14),2,115,105)
+        return
+    end
+    local k=d.rear
+    call("PED::SET_IK_TARGET","h,i32,h,i32,v3,i32,i32,i32->",ped,arm,Arms.NOBODY,-1,
+        wx+(x+dx*0.32-wx)*k,wy+(y+dy*0.32-wy)*k,wz+(z+0.15+dz*0.12-wz)*k,2,45,170)
+end
+
+function Dive.emptyHands(ped: string,d: any)
+    if d.impact or d.levelAt or d.rollAt then return end
+    local dx,dy=-math.sin(d.look),math.cos(d.look)
+    for arm=3,4 do
+        local x,y,z=bone_at(ped,if arm==3 then L_SHOULDER else SHOULDER)
+        if x then Dive.balance(ped,d,arm,x,y,z,dx,dy,0) end
+    end
+end
+
+-- Keep the free hand in the launch frame. Camera turns and restoring
+-- jump_rf can both reverse the shoulder axis during a bank.
+function Dive.sideHand(ped: string,d: any,lx: number,ly: number,lz: number)
+    local age=now()-d.launch
+    local yaw=d.yaw+d.bearing
+    local si,co=math.sin(yaw),math.cos(yaw)
+    local high=d.sideSign==-1
+    local sweep=Dive.ease((age-0.10)/0.30)
+    local side=if high then -0.22 else -0.40
+    local ahead=if high then -0.43 else 0.48
+    -- A higher target than this points the upper arm straight up.
+    local lift=if high then 0.04+0.14*sweep else -0.38+0.08*sweep
+    -- Carry the reach into the hand plant while the grip fades.
+    if d.rollAt then
+        local brace=Dive.ease((age-d.rollAt)/0.20)
+        if not high then
+            -- Guide the low hand toward the landing clip's hand plant
+            -- before releasing IK, so it need not cross the chest in one frame.
+            local reach=Dive.ease((age-d.rollAt)/0.155)
+            side+=0.51*reach
+            ahead+=0.10*reach
+        else
+            ahead+=(0.40-ahead)*brace
+        end
+        lift+=(-0.15-lift)*brace
+    end
+    local x,y,z=lx-si*ahead+co*side,ly+co*ahead+si*side,lz+lift
+    if d.floorZ then z=math.max(z,d.floorZ+0.12) end
+    -- Steer the wrist's position only. Fixing the palm's angle as well bends
+    -- the hand back against the forearm, by up to 140 degrees.
+    call("PED::SET_IK_TARGET","h,i32,h,i32,v3,i32,i32,i32->",ped,3,Arms.NOBODY,-1,x,y,z,2,145,145)
+end
+
+-- IK keeps pulling toward its last target while it fades. A point in the
+-- world falls behind a moving body and whips the arm back, so leave the
+-- hand a point that travels with it.
+function Dive.letGo(ped: string,arm: number,hand: number,fade: number)
+    local x,y,z=bone_at(ped,hand)
+    if not x then return end
+    local a,b,c=call("ENTITY::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS","h,v3->v3",ped,x,y,z)
+    if type(a)~="number" then return end
+    call("PED::SET_IK_TARGET","h,i32,h,i32,v3,i32,i32,i32->",ped,arm,ped,-1,a,b,c,2,0,fade)
+end
+
+function Dive.freeArm(ped: string,d: any,lx: number,ly: number,lz: number,rx: number,ry: number,rz: number)
+    if d.impact or (d.levelAt and not d.openShoulders) or d.rollAt or (d.recovering or 0)>0 then return end
+    if d.key=="back" then
+        -- Explorer 53376.28, frame 7. The free hand opens outside
+        -- the shoulder and sweeps towards the hip as the back settles.
+        local k=d.backReach or 0
+        if k<=0.01 then return end
+        local yaw=d.look or d.yaw
+        Dive.balance(ped,d,3,lx,ly,lz,-math.sin(yaw),math.cos(yaw),0)
+        return
+    end
+    if d.sideSign then
+        d.guided=Arms.on and Arms.on.gun
+        Dive.sideHand(ped,d,lx,ly,lz)
+        return
+    end
+    -- The mask can disappear during a native fall, exposing the head-first
+    -- clip's arm swing. Guide the wrist from the last visible reach instead
+    -- of switching IK on and off at every bank threshold.
+    if d.frontAim and (d.watch or math.abs(d.roll or 0)>0.30) then
+        local stamp=now()
+        local p: {number}?=d.watch
+        if not p then
+            local x,y,z=bone_at(ped,L_HAND)
+            if not x then return end
+            p={x-lx,y-ly,z-lz,stamp}
+            d.watch=p
+        end
+        local dt=math.clamp(stamp-p[4],0,0.05)
+        local yaw=d.yaw+(d.bearing or 0)
+        local ahead=0.23
+        local out=0.20
+        local dx=-math.sin(yaw)*ahead-rx*out
+        local dy=math.cos(yaw)*ahead-ry*out
+        local dz=-rz*out-0.07+0.12*(d.rear or 0)
+        local diff=math.sqrt((dx-p[1])^2+(dy-p[2])^2+(dz-p[3])^2)
+        local k=math.min(1-math.exp(-12*dt),dt*2.4/math.max(diff,0.001))
+        p[1],p[2],p[3],p[4]=p[1]+k*(dx-p[1]),p[2]+k*(dy-p[2]),p[3]+k*(dz-p[3]),stamp
+        call("PED::SET_IK_TARGET","h,i32,h,i32,v3,i32,i32,i32->",ped,3,Arms.NOBODY,-1,
+            lx+p[1],ly+p[2],math.max(lz+p[3],(d.floorZ or -math.huge)+0.12),2,125,145)
+        return
+    end
+    local bank=Dive.ease((math.abs(Dive.wrap(d.roll or 0))-math.rad(28))/math.rad(52))
+    if bank<0.01 then return end
+    local yaw=(d.yaw or 0)+(d.bearing or 0)
+    -- When the left shoulder is uppermost, trail the hand toward the
+    -- hip instead of pointing it vertically above the back.
+    local high=bank*Dive.ease((-rz-0.18)/0.65)
+    local trail=0.20+0.09*bank+0.115*high
+    local out=0.26+0.065*bank-0.14*high
+    local x=lx-rx*out+math.sin(yaw)*trail
+    local y=ly-ry*out-math.cos(yaw)*trail
+    local z=lz-rz*out+0.14*(d.rear or 0)-0.19*high
+    if d.floorZ then z=math.max(z,d.floorZ+0.12) end
+    call("PED::SET_IK_TARGET","h,i32,h,i32,v3,i32,i32,i32->",ped,3,Arms.NOBODY,-1,x,y,z,2,85,65)
+end
+
+-- Measure side clearance in the live shoulder frame, after aim smoothing
+-- and recoil. Redirect a cross-body reach around the chest. The muzzle
+-- still uses the original aim ray. Avoid stretching the arm below ground.
+function Dive.guardWrist(gx: number,gy: number,gz: number,rx: number,ry: number,rz: number,
+    limit: number,minZ: number,maxZ: number,yaw: number): (number,number,number)
+    local correction=math.max(0,-0.065-(gx*rx+gy*ry+gz*rz))
+    if correction>0 then
+        -- Travel cross right points out of the chest during a roll.
+        local fx,fy=-math.sin(yaw),math.cos(yaw)
+        local arc=0.80*correction
+        gx+=rx*correction+fy*rz*arc
+        gy+=ry*correction-fx*rz*arc
+        gz+=rz*correction+(fx*ry-fy*rx)*arc
+        gz=math.clamp(gz,minZ,math.max(minZ,maxZ))
+        -- Height limits can undo part of the lateral correction.
+        local residual=math.max(0,-0.065-(gx*rx+gy*ry+gz*rz))
+        local shift=residual/math.max(0.16,rx*rx+ry*ry)
+        gx+=rx*shift
+        gy+=ry*shift
+    end
+    local radius=math.sqrt(math.max(0,limit*limit-gz*gz))
+    local trim=math.min(1,radius/math.max(0.001,math.sqrt(gx*gx+gy*gy)))
+    return gx*trim,gy*trim,gz
+end
+
+-- Calibrate once per weapon grip. The elbow angle controls the distance
+-- to the IK target. Leave enough bend that the elbow can absorb recoil.
+Dive.elbow=bone("SKEL_R_Forearm")
+function Dive.pistolSpan(ped: string,arm: any,sx: number,sy: number,sz: number,drive: number): (number,number)
+    if not arm.upper and (arm.samples or 0)<4 then
+        local ex,ey,ez=bone_at(ped,Dive.elbow)
+        local wx,wy,wz=bone_at(ped,R_HAND)
+        arm.samples=(arm.samples or 0)+1
+        if ex and wx then
+            local a=math.sqrt((sx-ex)^2+(sy-ey)^2+(sz-ez)^2)
+            local b=math.sqrt((wx-ex)^2+(wy-ey)^2+(wz-ez)^2)
+            if a>0.23 and a<0.36 and b>0.20 and b<0.33 then
+                arm.upper,arm.lower=a,b
+            end
+        end
+    end
+    local a,b=arm.upper or 0.308,arm.lower or 0.266
+    local bend=math.rad(109-91*drive)
+    return math.sqrt(a*a+b*b+2*a*b*math.cos(bend)),(a+b)*0.99
+end
+
+function Dive.clearKnee(ped: string,s: Slide,arm: any,turnDt: number,
+    sz: number,gx: number,gy: number,gz: number): (number,number,number)
+    local d=s.dive
+    -- The sight line runs straight through the raised knee. Carry the
+    -- forearm outside the thigh and keep the wrist above the kneecap.
+    -- Use the body's right, even when looking across the legs.
+    local age=now()-s.at
+    local k=Dive.ease((age-d.openAt-0.02)/0.16)
+    if d.impact then k*=1-Dive.ease((age-d.impact)/0.14) end
+    local yaw=d.look or d.yaw or arm.yaw
+    local rx,ry=math.cos(yaw),math.sin(yaw)
+    local x,_,z=bone_at(ped,SHINS[2][1])
+    local lift=if x then math.clamp(z-sz+0.23,0.31,0.40) else 0.34
+    local prev=arm.kneeLift or 0.34
+    arm.kneeLift=prev+(lift-prev)*(1-math.exp(-turnDt*16))
+    local clear=math.max(0,0.18-gx*rx-gy*ry)*k
+    gx+=rx*clear
+    gy+=ry*clear
+    gz+=math.max(0,arm.kneeLift-gz)*k
+    return gx,gy,gz
+end
+
 function Dive.reach(ped: string,s: Slide,arm: any,dt: number,headZ: number?)
     local d=s.dive
-    if (d.recovering or 0)>0.80 or Arms.bad then return end
-    if Arms.thing and not Arms.real(Arms.thing) then return end
+    if ((d.recovering or 0)>0.80 and not d.keepGrip) or Arms.bad then return end
+    if Arms.thing and not Arms.real(Arms.thing) then Arms.thing=nil end
     local sx,sy,sz=bone_at(ped,SHOULDER)
     local lx,ly,lz=bone_at(ped,L_SHOULDER)
     if not sx or not lx then return end
@@ -2334,31 +2712,16 @@ function Dive.reach(ped: string,s: Slide,arm: any,dt: number,headZ: number?)
     local pitch,_,yaw=call("CAMERA::GET_GAMEPLAY_CAM_ROT","i32->v3",2)
     if type(pitch)~="number" or type(yaw)~="number" then return end
     if math.abs(pitch)>1.6 or math.abs(yaw)>6.4 then pitch,yaw=math.rad(pitch),math.rad(yaw) end
-    local response=1-math.exp(-dt*18)
+    local turnDt=if d.key=="back" then dt else d.viewDt or dt
+    local response=1-math.exp(-turnDt*(if arm.long then 22 else 32))
     local look=s.dive.look or s.dive.yaw
     local prevYaw=arm.yaw or look
     local delta=math.clamp(Dive.wrap(yaw-look),-0.7,0.7)
-    arm.yaw=prevYaw+math.clamp(Dive.wrap(look+delta-prevYaw)*response,-dt*5,dt*5)
+    arm.yaw=prevYaw+math.clamp(Dive.wrap(look+delta-prevYaw)*response,-turnDt*13,turnDt*13)
     pitch=math.clamp(pitch,-0.96,0.96)
     arm.pitch=if arm.pitch then arm.pitch+(pitch-arm.pitch)*response else pitch
     local flat=math.cos(arm.pitch)
     local dx,dy,dz=-math.sin(arm.yaw)*flat,math.cos(arm.yaw)*flat,math.sin(arm.pitch)
-    if LOG_DETAILS and d.key=="fwd" and d.openAt and not s.rise and not d.impact then
-        local wx,wy=bone_at(ped,R_HAND)
-        if wx then
-            local reach=(wx-sx)*dx+(wy-sy)*dy
-            d.minReach=math.min(d.minReach or reach,reach)
-            d.maxReach=math.max(d.maxReach or reach,reach)
-        end
-        if not arm.long then
-            local ux,uy=bone_at(ped,L_HAND)
-            if ux then
-                local sweep=(ux-lx)*dx+(uy-ly)*dy
-                d.minLeft=math.min(d.minLeft or sweep,sweep)
-                d.maxLeft=math.max(d.maxLeft or sweep,sweep)
-            end
-        end
-    end
     local r=math.sqrt((sx-lx)^2+(sy-ly)^2+(sz-lz)^2)
     if r<0.14 then return end
     local lean=math.asin(math.clamp((sz-lz)/r,-1,1))
@@ -2366,42 +2729,39 @@ function Dive.reach(ped: string,s: Slide,arm: any,dt: number,headZ: number?)
     arm.cant=cant+math.clamp((math.clamp(lean*0.25,-0.24,0.24)-cant)*(1-math.exp(-dt*7)),-dt,dt)
     local extension=d.extension or 0
     local forward=d.key=="fwd"
-    local drive=if forward then d.driveArm or 0 else extension
-    local reach=if arm.long then 0.31 else 0.41+0.055*extension
-    if forward then
-        -- Start with a bent elbow, extend past the top of the arc and
-        -- absorb contact before blending back to the regular aiming pose.
-        local recover=Dive.ease((d.recovering or 0)/0.36)
-        reach=if arm.long then 0.245+0.085*drive+0.065*recover
-            else 0.30+0.17*drive+0.11*recover
+    local drive=d.driveArm or extension
+    local recover=Dive.ease((d.recovering or 0)/0.36)
+    local reach,limit=0.31,0.445
+    if arm.long then
+        if d.key then reach=0.245+0.085*drive+0.065*recover end
+    else
+        drive=d.pistolDrive or drive
+        reach,limit=Dive.pistolSpan(ped,arm,sx,sy,sz,math.clamp(drive+0.33*recover,0,1))
     end
     local _,_,_,cx,cy,cz=Arms.around(ped,sx,sy,sz,dx,dy,dz,reach,false)
     -- Let chest clearance bend the elbow when necessary, while the arm
     -- otherwise tracks a steady point in front of the shoulder.
     local clearance=math.clamp(1-(dx*cx+dy*cy+dz*cz)/reach,0.15,0.75)
+    if not arm.long then
+        -- Preserve extension as the sight line sweeps past the torso.
+        -- Leave room for the forearm on a cross-body shot.
+        clearance*=1-0.60*drive
+    end
     local gx=dx*reach*(1-clearance)+cx*clearance
     local gy=dy*reach*(1-clearance)+cy*clearance
     local gz=dz*reach*(1-clearance)+cz*clearance
     -- As the chest rolls, the gun shoulder can be well above the face.
     -- Let the wrist bend for elevation while the barrel keeps the full pitch.
-    local minZ=-0.20
+    -- In a left roll the gun shoulder is uppermost. Allow the elbow
+    -- to fold across the chest, still respecting the ground below it.
+    local minZ=if d.sideSign==1 and d.rollAt then -0.29 else -0.20
     if d.ground and (not d.overDrop or d.floorZ) then
         local floor=d.floorZ or d.ground+(d.grade or 0)*math.clamp(d.along or 0,0,d.range)
-        minZ=math.clamp(floor+0.17-sz,-0.20,0.12)
+        minZ=math.clamp(floor+0.17-sz,minZ,0.12)
     end
     local maxZ=0.09
     if headZ and math.abs(headZ-sz)<0.55 then
         maxZ=math.min(maxZ,headZ-sz-0.075+0.055*math.max(0,dz))
-        if now()-arm.at>0.16 and not s.riseFading then
-            local hand,_,wz=bone_at(ped,R_HAND)
-            if hand then
-                local gap=wz-headZ
-                d.wristN=(d.wristN or 0)+1
-                d.wristSum=(d.wristSum or 0)+gap
-                d.wristHigh=(d.wristHigh or 0)+(if gap>0 then 1 else 0)
-                d.wristPeak=math.max(d.wristPeak or gap,gap)
-            end
-        end
     end
     if arm.long then
         -- Share the reach across the chest. Leave room for the support hand.
@@ -2409,20 +2769,101 @@ function Dive.reach(ped: string,s: Slide,arm: any,dt: number,headZ: number?)
         gy+=(ly-sy)*0.23
         gz=dz*0.23-0.015
     else
-        gz=if forward then gz*0.67-0.045+0.055*drive else gz*0.48-0.045+0.055*extension
+        gz=gz*(0.51+0.34*drive)-0.045+0.064*drive
+        maxZ+=drive*0.075
+        -- The shoulder can sit well above or below the cheek on a bank.
+        -- Correct height from last frame's wrist, not just the clip pose.
+        -- Ease this out before the forearm has to support the landing.
+        local bank=math.abs(math.sin(d.roll or 0))*drive
+        local errorZ=0
+        if bank>0.05 and not d.impact then
+            local wx,_,wz=bone_at(ped,R_HAND)
+            if wx then
+                errorZ=math.clamp(dz*reach-(wz-sz),-0.14,0.18)
+            end
+        end
+        local lift=arm.lift or 0
+        arm.lift=lift+(errorZ-lift)*(1-math.exp(-turnDt*16))
+        maxZ+=bank*math.max(0,0.12-maxZ)
+        gz+=bank*arm.lift*0.82
+    end
+    if d.rollAt and not s.rise and (forward or (d.sideSign and not d.impact)) then
+        -- The shoulder drops fastest halfway through the crossfade. Lead
+        -- the wrist down for the IK delay, scaling back in slow motion.
+        local t=now()-s.at-d.rollAt
+        local roll=Dive.ease(t/0.065)*(1-Dive.ease((t-0.115)/0.17))
+        gz-=roll*math.min(0.19,dt*7.5)
+    end
+    -- On the back the knees are downrange. Guide both hands over the
+    -- ribs, relaxing the face-height cap only as the chest rotates up.
+    local rear=d.backReach or d.rear or 0
+    if rear>0 then
+        local back=d.key=="back" and not arm.long
+        local lift=if back then math.clamp(0.36+dz*0.19,0.23,0.46)
+            else math.clamp((if d.key=="back" then 0.26 else 0.19)+dz*0.21,0.12,0.29)
+        local along=if arm.long then 0.275 else math.sqrt(math.max(0,reach*reach-lift*lift))
+        gx+=(-math.sin(arm.yaw)*along+(if arm.long then (lx-sx)*0.22 else 0)-gx)*rear
+        gy+=(math.cos(arm.yaw)*along+(if arm.long then (ly-sy)*0.22 else 0)-gy)*rear
+        gz+=(lift-gz)*rear
+        maxZ+=((if back then 0.47 else 0.30)-maxZ)*rear
+    end
+    -- Release the face-height cap when lifting the sight during the push-up.
+    if forward and s.rise and dz>0 then
+        local up=Dive.ease((d.recovering or 0)/0.26)
+        maxZ+=math.max(0,dz*reach-maxZ)*up
+        gz+=(dz*reach-gz)*up
     end
     gz=math.clamp(gz,minZ,math.max(minZ,maxZ))
-    local limit=if arm.long then 0.445 else 0.445+0.025*extension
+    if not arm.long then
+        -- Interpolating opposite directions through the shoulder folds
+        -- the elbow. Keep the wrist on an arc as the chest rolls under it.
+        local flatReach=math.sqrt(math.max(0,reach*reach-gz*gz))
+        local span=math.sqrt(gx*gx+gy*gy)
+        local k=1+drive*(math.min(1.55,flatReach/math.max(span,0.01))-1)
+        gx,gy=gx*k,gy*k
+    end
+    if d.key=="back" and not arm.long and rear>0 then
+        -- Give the gun elbow room as the shoulder drops behind the hips.
+        gx-=math.sin(arm.yaw)*0.075*rear
+        gy+=math.cos(arm.yaw)*0.075*rear
+    end
     local scale=math.min(1,limit/math.max(0.001,math.sqrt(gx*gx+gy*gy+gz*gz)))
     gx,gy,gz=gx*scale,gy*scale,gz*scale
+    if forward and d.rollAt and not d.overDrop and not arm.long then
+        -- Keep a little space by the ribs and let the forearm lower
+        -- as the body rises past the wrist.
+        local plant=Dive.ease((now()-s.at-d.rollAt)/0.24)*(1-Dive.ease(((d.recovering or 0)-0.28)/0.46))
+        if s.rise and dz>0 then plant*=1-Dive.ease((d.recovering or 0)/0.24) end
+        local lower=Dive.ease((d.recovering or 0)/0.40)
+        local ahead=0.442-0.095*lower
+        gx+=plant*(0.035*math.cos(arm.yaw)-ahead*math.sin(arm.yaw)-gx)
+        gy+=plant*(0.035*math.sin(arm.yaw)+ahead*math.cos(arm.yaw)-gy)
+        gz+=plant*(math.max(minZ,-0.18+0.05*lower)-gz)
+    end
+    if d.keepGrip and s.rise and not s.aim then
+        -- With the trigger released, carry the pistol outside the thigh.
+        local si,co=math.sin(arm.yaw),math.cos(arm.yaw)
+        minZ=math.max(-0.51,math.min(minZ,(d.floorZ or -math.huge)+0.18-sz))
+        gx,gy,gz=0.12*co-0.15*si,0.12*si+0.15*co,minZ
+        dx,dy,dz=-si*0.5,co*0.5,-0.866
+    end
     local prev=arm.offset
     if prev then
         local dist=math.sqrt((gx-prev[1])^2+(gy-prev[2])^2+(gz-prev[3])^2)
-        local k=math.min(1-math.exp(-dt*13),dt*1.45/math.max(dist,0.001))
+        local follow=1-math.cos(d.roll or 0)
+        local speed=if arm.long then 1.45+2.0*follow else 2.25+2.6*drive+1.4*follow
+        local responseHz=if arm.long then 13+5*follow else 18+10*drive+4*follow
+        local k=math.min(1-math.exp(-turnDt*responseHz),turnDt*speed/math.max(dist,0.001))
         gx,gy,gz=prev[1]+(gx-prev[1])*k,prev[2]+(gy-prev[2])*k,prev[3]+(gz-prev[3])*k
     end
+    if (d.sideSign or (d.rear or 0)>0) and prev then
+        -- Let a rolling shoulder lower the hand sooner than the normal
+        -- aim filter, without snapping the wrist to the height constraint.
+        local ceiling=math.max(minZ,maxZ)
+        gz=math.max(minZ,math.min(gz,math.max(ceiling,prev[3]-dt*2.6)))
+    end
     arm.offset={gx,gy,gz}
-    if forward and d.kickAt then
+    if d.kickAt then
         -- Recoil is applied after smoothing, so it cannot build up in a burst.
         local t=now()-d.kickAt
         local pulse=Dive.ease(t/0.035)*(1-Dive.ease((t-0.035)/0.125))
@@ -2431,9 +2872,48 @@ function Dive.reach(ped: string,s: Slide,arm: any,dt: number,headZ: number?)
         gy-=dy*kick
         gz=math.clamp(gz+(0.54-dz)*kick,minZ,math.max(minZ,maxZ))
     end
+    if not arm.long then
+        local rx,ry,rz=(sx-lx)/r,(sy-ly)/r,(sz-lz)/r
+        gx,gy,gz=Dive.guardWrist(gx,gy,gz,rx,ry,rz,limit,minZ,maxZ,(d.yaw or 0)+(d.bearing or 0))
+        Dive.freeArm(ped,d,lx,ly,lz,rx,ry,rz)
+    end
     if arm.long and arm.dive then
         Dive.rifle(ped,arm,dt,sx+gx,sy+gy,sz+gz,lx,ly,lz,dx,dy,dz)
         return
+    end
+    if not arm.long and d.openAt and not d.rollAt and not d.impact and not s.rise
+        and (d.sideSign or d.frontAim or d.key=="back") then
+        -- Use a point beyond the wrist to guide the native IK solver.
+        -- A point at the literal wrist folds the elbow as the shoulder
+        -- banks. Keep a slight bend, leave the wrist free to recoil and
+        -- return to the guarded reach when aiming across the chest.
+        local t=Dive.ease((now()-s.at-d.openAt-0.005)/0.165)
+        local k=t
+        if d.sideSign then
+            k*=Dive.ease((math.abs(math.sin(d.roll or 0))-0.18)/0.65)
+        elseif d.key=="back" then
+            k*=d.backReach or 0
+        else
+            k*=Dive.ease((math.cos(d.roll or 0)-0.35)/0.55)
+        end
+        k*=Dive.ease((math.cos(arm.yaw-(d.yaw or 0))+0.05)/0.68)
+        if d.closing or (d.plant or 0)>0 then k*=Dive.ease(((d.clearance or 1)-0.08)/0.23) end
+        local distance=limit*1.44
+        local lift=if d.sideSign==1 then 0.44 elseif d.sideSign then 0.25 elseif d.key=="back" then 0.12 else 0.08
+        local kick=if d.kickAt then math.clamp((now()-d.kickAt)/0.16,0,1) else 1
+        local pulse=math.sin(kick*math.pi)
+        distance-=0.065*pulse
+        local z=math.max(minZ,dz*distance+lift*flat+0.025*pulse)
+        -- Limit the virtual target on steep shots without changing its angle.
+        local targetScale=math.min(1,0.93/math.max(0.001,math.sqrt((flat*distance)^2+z*z)))
+        distance*=targetScale
+        z*=targetScale
+        gx+=(dx*distance-gx)*k
+        gy+=(dy*distance-gy)*k
+        gz+=(z-gz)*k
+    end
+    if d.key=="back" and not arm.long and d.openAt and not s.rise then
+        gx,gy,gz=Dive.clearKnee(ped,s,arm,turnDt,sz,gx,gy,gz)
     end
     Arms.hand(ped,sx+gx,sy+gy,sz+gz,dx,dy,dz)
 end
@@ -2469,29 +2949,57 @@ function Dive.motion(d: any,age: number,dt: number)
     local prior=d.plant or 0
     d.plant=prior+math.clamp(brace-prior,-4*dt,7*dt)
     d.driveArm=Dive.ease((t-0.025)/0.30)*(1-d.plant)
+    -- The free hand plants first. Keep the gun out until the last part
+    -- of the descent, then let the elbow take up the impact gradually.
+    local extension=Dive.ease((t+0.018)/0.205)
+    local fold=if d.impact then 1 else Dive.ease((0.22-gap)/0.20)*d.plant
+    if d.key=="fwd" and d.rollAt and not d.overDrop then
+        fold=math.max(fold,Dive.ease((age-d.rollAt)/0.23))
+    end
+    d.elbowFold=math.clamp(fold,(d.elbowFold or 0)-dt*6,(d.elbowFold or 0)+dt*7)
+    d.pistolDrive=extension*(1-d.elbowFold)
+    if d.key=="back" then
+        -- The backward entry leans without a camera roll. Follow the
+        -- shoulders on the way down and relax before the hand plant.
+        local spread=Dive.ease(((d.currentLean or 0)-8)/34)*extension*(1-Dive.ease((d.plant-0.45)/0.55))
+        if not d.impact and age<0.595 then spread=math.max(spread,d.backReach or 0) end
+        local last=d.backReach or 0
+        d.backReach=last+math.clamp(spread-last,-4.8*dt,4.7*dt)
+    end
 end
 
 -- Keep the gaze up, leaving the shoulder, elbow and hand on the same
 -- animation as the torso. Only rifles need a separate left-hand target.
 function Dive.gaze(ped: string,s: Slide,gun: number,hx: number,hy: number,hz: number)
     local d=s.dive
+    if d.key=="back" then
+        if s.rise or d.impact or not d.openAt or not d.look then return end
+        -- Follow the chest upward, then let the chin tuck for contact.
+        local k=d.backReach or 0
+        if k<0.02 then return end
+        local ahead=2.4-1.8*k
+        call("PED::SET_IK_TARGET","h,i32,h,i32,v3,i32,i32,i32->",ped,1,Arms.NOBODY,-1,
+            hx-ahead*math.sin(d.look),hy+ahead*math.cos(d.look),hz+3.1*k,2,105,170)
+        return
+    end
     if s.rise or s.handedOff or now()<(Arms.throwUntil or -1)
-        or gun==0 or gun==UNARMED or not Arms.points(gun) or not d.openAt then return end
-    if not d.rollAt and (d.extension or 0)<0.025 then return end
+        or not d.openAt or (not d.sideSign and math.abs(d.roll or 0)<0.05 and (gun==0 or gun==UNARMED or not Arms.points(gun))) then return end
+    -- The grip closes before contact. Keep the forward gaze through
+    -- that interval so it does not release and immediately restart.
+    if not d.rollAt and (d.extension or 0)<0.025 and not d.gazeStarted then return end
+    d.gazeStarted=true
     local fx,fy=-math.sin(d.look),math.cos(d.look)
-    local high=0.10*(1-(d.plant or 0))+0.44*(d.driveArm or 0)
+    -- Look a little along the dive while banking, then track the
+    -- crosshair again. The firing ray and gun arm stay on camera aim.
+    if d.openShoulders and not d.rollAt then
+        local course=d.yaw+d.bearing
+        local lead=0.48*math.abs(math.sin(d.roll or 0))*(1-(d.plant or 0))
+        fx-=lead*math.sin(course)
+        fy+=lead*math.cos(course)
+    end
+    local high=0.10*(1-(d.plant or 0))+0.44*(d.driveArm or 0)+1.05*(d.rear or 0)
     call("PED::SET_IK_TARGET","h,i32,h,i32,v3,i32,i32,i32->",ped,1,Arms.NOBODY,-1,
         hx+fx*3,hy+fy*3,hz+high,0,110,155)
-end
-
-function Dive.measure(ped: string,d: any,hipZ: number,headZ: number)
-    local cx,_,cz=bone_at(ped,Dive.chest)
-    if not cx or math.abs(cz-hipZ)>0.56 then return end
-    local gap=headZ-hipZ
-    d.lineN=(d.lineN or 0)+1
-    d.headSum=(d.headSum or 0)+gap
-    d.headMin=math.min(d.headMin or gap,gap)
-    d.chestSum=(d.chestSum or 0)+cz-hipZ
 end
 
 function Dive.pose(ped: string,s: Slide,dt: number)
@@ -2513,27 +3021,24 @@ function Dive.pose(ped: string,s: Slide,dt: number)
         if s.rise then
             d.standing=lean<29 and hip>=d.highHip-0.20
         end
-        if age>=0.40 and age<0.79 and d.ground then
-            local floor=d.ground+d.grade*math.clamp(d.along or 0,0,d.range)
-            if not d.hipAir then d.hipAir=hz-floor end
-            if age>=0.55 and not d.hipGlide then d.hipGlide=hz-floor end
-            if age>=0.70 and not d.hipLand then d.hipLand=hz-floor end
+        if not s.rise then
+            -- Peak lean and deepest hip drop describe the whole dive.
+            -- Check the live pose instead, even if the clip still reports
+            -- playing after locomotion has taken the body back.
+            local tall=lean<32 and hip>-0.19
+            d.tallSince=if tall and age>=0.32 then d.tallSince or age else nil
+            d.tallSample=age
+            if LOG_DETAILS and d.key=="back" and age>=0.30 and not d.impact then
+                d.minFlightLean=math.min(d.minFlightLean or lean,lean)
+            end
+            if d.tallSince and age-d.tallSince>=0.035 and d.impact and not d.inAir then
+                d.noOverlay=true
+                if Arms.on and Arms.on.dive then Arms.stop(ped,0.10) end
+            end
         end
-        if not d.began and (lean>28 or d.drop>0.18) then
-            d.began=age
-            detail(string.format("slide: %s dive lean began %.2f s after launch, phase %.2f",d.key,age,d.entry))
-        end
-        if age<0.86 and lean>(d.lean or 0) then
-            d.lean,d.forward,d.side=lean,x*s.dx+y*s.dy,x*s.dy-y*s.dx
-        end
-        if not s.rise and age>=0.33 and age<=0.46 then
-            d.midAlong,d.midCross=x*s.dx+y*s.dy,x*s.dy-y*s.dx
-        end
-        if d.key=="fwd" then
-            Dive.stretch(d,age,lean)
-            Dive.motion(d,age,dt)
-            if LOG_DETAILS and age>=0.36 and not d.impact and not s.rise then Dive.measure(ped,d,hz,tz) end
-        end
+        if age<0.86 then d.lean=math.max(d.lean or 0,lean) end
+        Dive.stretch(d,age,lean)
+        Dive.motion(d,age,dt)
         -- A playing flag can also mean an upright pose won the blend.
         -- Release only the overlay if the body never left its standing pose.
         if age>=0.43 and age<0.65 and (d.lean or 0)<20 and d.drop<0.13 and Arms.on and Arms.on.dive then
@@ -2542,12 +3047,40 @@ function Dive.pose(ped: string,s: Slide,dt: number)
             detail("slide: released dive arms because torso stayed upright")
         end
     end
-    -- Let the primary task own the jump first. Never apply a standing
+    -- Let the body start moving first. Never apply a standing
     -- upper-body layer to a dive, even briefly: that locks the spine upright.
-    if age<(if d.key=="fwd" then 0.065 else 0.095) or d.noOverlay then return end
+    if s.rise and not d.keepGrip and (d.standing or (d.key=="back" and s.riseFading)) and not d.noOverlay then
+        d.noOverlay=true
+        if Arms.on and Arms.on.dive then Arms.stop(ped,0.10) end
+    end
+    if d.guided and d.rollAt and age-d.rollAt<0.15 and not s.rise and not s.handedOff
+        and cfg.aim and cfg.arms and now()>=(Arms.throwUntil or -1)
+        and call("WEAPON::GET_SELECTED_PED_WEAPON","h->u32",ped)==d.guided then
+        local x,y,z=bone_at(ped,L_SHOULDER)
+        if x then Dive.sideHand(ped,d,x,y,z) end
+    elseif d.guided and d.rollAt and not d.freed and not s.rise and not s.handedOff then
+        d.freed=true
+        Dive.letGo(ped,3,L_HAND,145)
+    end
+    if age<(if d.key=="back" then 0.095 else 0.065) or d.noOverlay then return end
     local gun=call("WEAPON::GET_SELECTED_PED_WEAPON","h->u32",ped) or 0
-    if Arms.on and Arms.on.gun~=gun then Arms.stop(ped,0.12) end
-    if d.key=="fwd" and cfg.arms and tx and hx and d.look then Dive.gaze(ped,s,gun,tx,ty,tz) end
+    if Arms.on and Arms.on.gun~=gun then d.keepGrip=nil;Arms.stop(ped,0.12) end
+    -- The turn clip plants a hand while the shoulders rotate through the
+    -- landing. Fade the pistol layer once, without restarting it on rise.
+    if (d.rollAt or d.impact or (d.levelAt and not d.openShoulders)) and Gun.SHORT[gun]
+        and (d.through or math.abs(d.touchBank or d.appliedTilt or 0)>math.rad(52)) then
+        d.noOverlay=true
+        if Arms.on and Arms.on.dive then
+            Arms.stop(ped,0.14)
+            if d.sideSign and not d.impact then Dive.letGo(ped,4,R_HAND,190) end
+        end
+        return
+    end
+    if cfg.arms and tx and hx and d.look then Dive.gaze(ped,s,gun,tx,ty,tz) end
+    if (gun==0 or gun==UNARMED) and cfg.arms and (d.backReach or d.rear or 0)>0.015
+        and not s.rise and not s.handedOff and now()>=(Arms.throwUntil or -1) then
+        Dive.emptyHands(ped,d)
+    end
     if not cfg.aim or not cfg.arms or s.handedOff or now()<(Arms.throwUntil or -1)
         or gun==0 or gun==UNARMED or not Arms.points(gun) then
         Arms.stop(ped,0.20)
@@ -2555,23 +3088,35 @@ function Dive.pose(ped: string,s: Slide,dt: number)
         return
     end
     if not Arms.on then
-        if d.attempt==gun or s.riseFading or s.under then return end
+        -- A weapon drawn in midair must not replace the primary dive.
         local short=Gun.SHORT[gun]
+        if d.bodyOnly or d.protected and not d.direct or d.attempt==gun or d.gripReleased or s.riseFading or s.under then return end
         local dict=if short then Arms.GRIP else Arms.SETS.long
         if anim("has_dict_loaded",dict)~=true then Arms.load();return end
         d.attempt,d.poseSeen=gun,false
         -- Counter the hip bank with the opposite shoulder aim.
         local clip=if short then Arms.GRIP_CLIP elseif d.key=="left" then "aim_def_right"
             elseif d.key=="right" then "aim_def_left" else Arms.CLIP
-        d.mask=if short then "rightarm_nospine_filter" else "botharms_nospine_filter"
-        local r=anim("play",ped,dict,clip,{filter=d.mask,secondary_flags=1,
-            weight=if not short then 0.24 elseif d.key=="fwd" then 0.91 else 0.98,blend_in=0.10,blend_out=0.24,loop=true})
-        if type(r)~="table" or r.status=="unavailable" then
-            log_once("dive aim pose unavailable")
-            return
+        if not d.direct then
+            -- Pistol grips must leave the watch arm free for IK.
+            d.mask=if short then "rightarm_nospine_filter" else "botharms_nospine_filter"
+            -- grip_mid sweeps the arm through a full arc in half a second.
+            -- Stay in its extended or bent section and let IK steer the wrist.
+            local r=anim("play",ped,dict,clip,{filter=d.mask,
+                secondary_flags=if d.backGrip then 1 else 0,
+                start_phase=if short then 0.40+0.34*math.cos(math.min(math.abs(d.bearing),math.pi/2)) else nil,
+                rate=if short then 0.05 else nil,
+                weight=if not short then 0.24 elseif d.sideSign then 0.97 else 0.91,blend_in=0.10,blend_out=0.24,loop=true})
+            if type(r)~="table" or r.status=="unavailable" then
+                log_once("dive aim pose unavailable")
+                return
+            end
         end
         Arms.dir,Arms.hold,Arms.last=nil,nil,nil
-        Arms.on={dict=dict,clip=clip,gun=gun,at=now(),n=0,bare=false,dive=true,try=1,long=not short}
+        -- A rotating grip target can reverse the barrel at a side bank.
+        -- Use the camera ray and the authored hand orientation on both sides.
+        local method=if short and (d.sideSign or d.frontAim) then 4 else 1
+        Arms.on={dict=dict,clip=clip,gun=gun,at=now(),n=0,bare=d.direct==true,dive=true,try=method,long=not short}
     end
     local arm=Arms.on
     Dive.reach(ped,s,arm,dt,if tx then tz else nil)
@@ -2579,18 +3124,24 @@ function Dive.pose(ped: string,s: Slide,dt: number)
     if not d.poseSeen then
         d.poseSeen=call("ENTITY::IS_ENTITY_PLAYING_ANIM","h,u32,u32,i32->b",ped,vise.joaat(arm.dict),vise.joaat(arm.clip),3)==true
     end
-    if not d.poseSeen or s.riseFading or not d.look then return end
+    if (not d.poseSeen and d.key=="back") or s.riseFading or not d.look then return end
     local pitch=arm.pitch or 0
     local dx,dy,dz=-math.sin(d.look)*math.cos(pitch),math.cos(d.look)*math.cos(pitch),math.sin(pitch)
     local _,angle,bx,by,bz=Arms.gun(ped,dx,dy,dz)
     if not bx then return end
-    if d.recovering<0.70 then Dive.align(ped,arm,dt,d.recovering,bx,by,bz,dx,dy,dz) end
+    if d.recovering<0.70 and not (d.keepGrip and not s.aim) and not Arms.TRY[arm.try].world then Dive.align(ped,arm,dt,d.recovering,bx,by,bz,dx,dy,dz) end
     d.samples=(d.samples or 0)+1
     d.angleSum=(d.angleSum or 0)+angle
 end
 
+-- Keep the double-tap window independent of the shorter recovery and
+-- of how long a directional turn needs to keep its planted foot.
+function Dive.canQueue(s: Slide): boolean
+    return s.riseFading==true or (s.rise~=nil and now()-s.rise>=s.dive.recovery-0.36)
+end
+
 function Dive.input(ped: string, x: number, y: number, z: number)
-    local finishing=slide and slide.dive and slide.riseFading
+    local finishing=slide and slide.dive and Dive.canQueue(slide)
     if not cfg.dive or (cfg.slides and cfg.key=="SPACE") or (slide and not finishing) or Pick.on
         or (ended~=Dive.finished and now()-ended < 0.42)
         or now() < (Arms.throwUntil or -1) or call("ENTITY::IS_ENTITY_DEAD","h->b",ped) == true then
@@ -2632,14 +3183,14 @@ function Dive.input(ped: string, x: number, y: number, z: number)
         local _,_,yaw = call("CAMERA::GET_GAMEPLAY_CAM_ROT","i32->v3",2)
         if type(yaw) ~= "number" then return end
         if math.abs(yaw)>6.4 then yaw=math.rad(yaw) end
-        local key,dx,dy = Dive.direction(yaw)
+        local key,dx,dy,bearing = Dive.direction(yaw)
         local set = Dive.sets[key]
-        Dive.pending = {ped=ped,at=real,key=key,dx=dx,dy=dy,yaw=yaw,height=a.height,
+        Dive.pending = {ped=ped,at=real,key=key,dx=dx,dy=dy,yaw=yaw,bearing=bearing,height=a.height,
             aimStart=aiming or a.aim,firstGround=a.ground,
             approach=(x-a.x)*dx+(y-a.y)*dy,
-            dict=if key=="back" then ENTER.dict else Dive.prone,
+            dict=if key=="back" then Dive.supine else Dive.lunge,
             clip=set.clip,rate=set.rate,speed=set.speed,entry=set.entry,
-            recovery=math.clamp(cfg.rise,0.75,1.15)}
+            recovery=math.clamp(cfg.rise*0.70,0.54,0.85)}
     end
     local d = Dive.pending
     if not d then return end
@@ -2652,7 +3203,7 @@ function Dive.input(ped: string, x: number, y: number, z: number)
         return
     end
     if finishing or anim("has_dict_loaded",d.dict) ~= true
-        or (d.key=="fwd" and anim("has_dict_loaded",Dive.belly)~=true) then
+        or (d.key~="back" and anim("has_dict_loaded",Dive.belly)~=true) then
         return -- never substitute a forward slide for a requested side dive
     end
     Dive.reset()
@@ -2665,12 +3216,40 @@ function Dive.input(ped: string, x: number, y: number, z: number)
     local land,_,floor,normal = probe(x+d.dx*2.8,y+d.dy*2.8,gz+1.2,x+d.dx*2.8,y+d.dy*2.8,gz-1.15,ped)
     if land and (floor-gz>0.9 or (floor>=gz and normal<0.55)) then detail("slide: dive landing blocked");return end
     -- Check the end of the landing skid as well as the mid-path ground.
-    d.range=if d.key=="fwd" then 6.75 else d.speed*0.88
+    d.limit=if d.key=="fwd" then 6.15 else 6.65
+    d.range=if d.key=="fwd" then d.limit+0.10 else d.speed*0.88
     local ex,ey=x+d.dx*d.range,y+d.dy*d.range
     local far,_,endZ,endUp=probe(ex,ey,gz+1.2,ex,ey,gz-1.15,ped)
     if far and (endZ-gz>0.9 or (endZ>=gz and endUp<0.55)) then detail("slide: dive end blocked");return end
     d.overDrop=pastEdge or not land or not far or gz-floor>0.55 or gz-endZ>0.55
     d.ground,d.grade=gz,if d.overDrop then 0 else (endZ-gz)/d.range
+    if not d.overDrop then
+        local gun=call("WEAPON::GET_SELECTED_PED_WEAPON","h->u32",ped) or 0
+        local grip=if Gun.SHORT[gun] then Arms.GRIP else Arms.SETS.long
+        local armed=cfg.aim and cfg.arms and now()>=(Arms.throwUntil or -1)
+            and gun~=0 and gun~=UNARMED and Arms.points(gun)
+        d.frontAim=d.key=="fwd" and cfg.arms and (not armed or Gun.SHORT[gun]) and not Arms.bad
+        d.openShoulders=armed and not Arms.bad and (d.key=="right" or d.key=="left") and Gun.SHORT[gun]
+            and anim("has_dict_loaded",Dive.sideAim)==true
+        -- Begin the backward fall on the movement track, with a pistol on
+        -- the arm track. Launched above it, the body sat up, fell back down
+        -- and got up again whenever the player was moving at the get-up.
+        d.backGrip=d.key=="back" and armed and Gun.SHORT[gun] and anim("has_dict_loaded",grip)==true
+        -- A rifle has no grip for that. Its two-handed pose began the fall
+        -- above the walk and dropped the body flat in a tenth of a second.
+        -- The gun arm is aimed by IK, as in the other directions.
+        d.bodyOnly=not d.openShoulders and (not armed or anim("has_dict_loaded",grip)~=true
+            or d.key=="back" and not Gun.SHORT[gun])
+        -- Keep one pose from takeoff to landing, above the movement track.
+        -- Swapping tracks or dropping an arm layer in midair turned the
+        -- shoulders 27 degrees in a tenth of a second. IK aims the gun.
+        d.direct=d.key~="back"
+        if d.direct then d.protected,d.carried,d.restores=true,true,1 end
+        detail("slide: launch track "..(if d.bodyOnly then "body only" elseif d.direct then "body with aimed arm" elseif d.frontAim or d.openShoulders or d.backGrip then "body with grip overlay" else "grip with body overlay"))
+    end
+    -- Leg IK reaches for the ground after takeoff. It held the hips up to
+    -- 0.19 m low, 0.35 m in a backward dive, then let go in one frame.
+    if vise.anim.ik_flags then d.looseLegs=vise.anim.ik_flags.DISABLE_LEG_IK end
     carry=nil
     Gait.free()
     if d.aimStart then
@@ -2681,12 +3260,7 @@ function Dive.input(ped: string, x: number, y: number, z: number)
     local along=if type(vx)=="number" then vx*d.dx+vy*d.dy else 0
     local grounded=not pastEdge and height<0.10 and call("ENTITY::IS_ENTITY_IN_AIR","h->b",ped)~=true
     local ceiling=grounded and probe(x,y,z+0.35,x,y,z+1.75,ped)
-    local running=d.key=="fwd" and along>3.0
-    if running then
-        local lx,_,lz=bone_at(ped,View.BODY[2][1])
-        local rx,_,rz=bone_at(ped,View.BODY[3][1])
-        if lx and rx and rz<lz then d.clip="transition_r" end
-    end
+    local running=d.key~="back" and along>3.0
     start(ped,x,y,z,d)
     if not slide then return end
     d.x0,d.y0,d.launch=x,y,now()
@@ -2697,11 +3271,12 @@ function Dive.input(ped: string, x: number, y: number, z: number)
     best.v=0
     -- Begin with the weight on the ground. A jump already in progress
     -- keeps its velocity and never gets a second push.
-    -- Give the rearward weight shift time to finish before the back lands.
-    local apex=if d.key=="fwd" then 0.60 elseif d.key=="back" then 0.57 else 0.55
+    -- jump_rf already holds the hips a metre up. A higher arc than this
+    -- leaves a flat body hanging in the air, above all in slow motion.
+    local apex=if d.key=="fwd" then 0.32 elseif d.key=="back" then 0.44 else 0.36
     if grounded then
         if not ceiling then
-            local gravity=if d.key=="fwd" then 12.6 elseif d.key=="back" then 11.8 else Dive.gravity
+            local gravity=if d.key=="fwd" then 11.5 elseif d.key=="back" then 12.8 else Dive.gravity
             d.flight={z=z,apex=apex,running=running,gravity=gravity}
         else
             d.lowCeiling=true
@@ -2711,9 +3286,18 @@ function Dive.input(ped: string, x: number, y: number, z: number)
     -- the planted foot instead of reaching full travel speed in one frame.
     d.initial=math.clamp(along,if d.key=="back" then 2.8 else 2.15,d.speed)
     d.ramp=if d.key=="back" then 0.17 elseif d.key=="fwd" then 0.105 else 0.12
-    slide.v=d.initial
+    -- Let a stationary foot load over the first few frames. Keep forward
+    -- momentum and never carry a wrong-way step into a backward launch.
+    d.plantSpeed=if d.flight then math.clamp(along,0.65,d.initial) else d.initial
+    -- Build horizontal momentum while the launch foot still has traction.
+    -- Starting the whole acceleration after lift-off leaves the native
+    -- movement task carrying the standing speed into Focus.
+    if d.flight then
+        d.stride=math.max(d.initial,d.speed*0.84)
+    end
+    slide.v=d.plantSpeed
     local vertical=if grounded or type(vz)~="number" then 0 else vz
-    call("ENTITY::SET_ENTITY_VELOCITY","h,v3->",ped,d.dx*d.initial,d.dy*d.initial,vertical)
+    call("ENTITY::SET_ENTITY_VELOCITY","h,v3->",ped,d.dx*slide.v,d.dy*slide.v,vertical)
     local charge=Focus.meter(ped,true)
     d.focusPending=cfg.focus and charge and charge>=0.15
     -- A shot fired just before takeoff still counts towards the cooldown.
@@ -2726,6 +3310,48 @@ function Dive.input(ped: string, x: number, y: number, z: number)
         slide.shot_at=now()
     end
     detail(string.format("slide: dive %s, %s, Focus meter %.2f, aiming %s, launch arc %s",d.key,d.clip,charge or 0,tostring(d.aimStart),tostring(d.flight~=nil)))
+end
+
+function Dive.getupAngle(d: any): number
+    if not d.look or not d.yaw then return 0 end
+    local delta=Dive.wrap(d.look-d.yaw-(d.bearing or 0))
+    if math.abs(delta)<math.rad(30) then return 0 end
+    -- At the rear seam use the shoulder that actually took the weight.
+    -- A few degrees of camera jitter shouldn't reverse the planted foot.
+    local bank=d.touchBank or 0
+    if d.through and math.abs(delta)>math.rad(157.5) then return -d.through*180 end
+    if math.abs(delta)>math.rad(168) and math.abs(bank)>math.rad(125) then
+        return if bank>0 then -180 else 180
+    end
+    return -45*math.round(math.deg(delta)/45)
+end
+
+-- A recovered back dive owns the secondary track until the get-up.
+-- Move just the pistol mask across, leaving its wrist target intact.
+function Dive.backMask(ped: string, layer: number)
+    local arm=Arms.on
+    if not arm or not arm.dive or arm.dict~=Arms.GRIP or arm.bare or now()<(Arms.throwUntil or -1)
+        or call("WEAPON::GET_SELECTED_PED_WEAPON","h->u32",ped)~=arm.gun then return end
+    anim("play",ped,arm.dict,arm.clip,{filter="rightarm_nospine_filter",secondary_flags=layer,
+        start_phase=0.41,rate=0.05,weight=0.91,blend_in=0.075,blend_out=0.18,loop=true})
+end
+
+function Dive.checkGrip(ped: string,s: Slide,age: number)
+    local d=s.dive
+    if d.gripReturn and now()>=d.gripReturn then
+        d.gripReturn,d.gripCheck=nil,nil
+        if d.keepGrip then Dive.backMask(ped,1) end
+    end
+    -- Locomotion can reclaim the primary track and brake travel again.
+    -- Only replace a missing mask during flight. Never restart the body.
+    if not s.rise and age>=d.gripCheck and not d.impact and not d.coast and age<0.69 then
+        local arm=Arms.on
+        if arm and arm.dive and arm.dict==Arms.GRIP and not arm.bare
+            and call("ENTITY::IS_ENTITY_PLAYING_ANIM","h,u32,u32,i32->b",ped,vise.joaat(arm.dict),vise.joaat(arm.clip),3)==false then
+            Dive.backMask(ped,0)
+            d.gripCheck=age+0.065
+        end
+    end
 end
 
 -- Like the slide, overlap the landing and moving rise. Only the old clip
@@ -2744,10 +3370,32 @@ function Dive.land(ped: string,s: Slide)
     if Arms.on then Arms.on.rise=s.rise end
     if s.aim then s.aimUntil=now()+0.14 end
     local prone=d.key~="back"
-    local dict=if prone then Dive.stand else RISE.dict
-    local clip=if prone then "turn_0" else RISE.clip
+    -- A pistol grip occupies the right-arm track. The back get-up runs
+    -- on the body track and can leave that grip intact until native aim.
+    d.keepGrip=d.backGrip and Arms.on and Arms.on.dive and not Arms.on.bare and Arms.on.dict==Arms.GRIP
+    if not prone and not s.aim and not d.keepGrip then
+        -- A raised gun and its wrist target must not outlive the fall.
+        d.noOverlay=true
+        if Arms.on and Arms.on.dive then Arms.stop(ped,0.13) end
+    end
+    local dict=if prone then Dive.stand else Dive.rearStand
+    -- A half-turn in a heading-locked rise twists the hips back under
+    -- the torso. Use the short, forward hand plant from the sliding exit.
+    local clip=if prone then "turn_0" else "stop_fwd_-45"
     local stride=moving()
-    if stride and prone then
+    -- A held flight or back pose can remain beneath the landing. Replace
+    -- that primary task on the rise, or it can surface again as the
+    -- get-up fades. Keep the movable option independent of this choice.
+    local primary=(d.carried or not d.restores) and (d.frontAim or d.openShoulders or d.bodyOnly or d.backGrip)
+    -- The prone get-ups turn in 45 degree steps. Choose once, relative
+    -- to travel. In this dictionary a left turn has a negative suffix.
+    local turn=if prone then Dive.getupAngle(d) else 0
+    d.rearRise=math.abs(turn)>=135
+    if turn~=0 then
+        clip="turn_"..tostring(turn)
+    -- move_0 can leave the shoulders pitched forward well past release.
+    -- Use the same push-up when moving, with the movable flag for steering.
+    elseif stride and d.key=="fwd" and anim("has_dict_loaded",dict)~=true then
         local gait=if s.aim and not s.sprint then Dive.walk else Dive.run
         if anim("has_dict_loaded",gait)==true then dict,clip=gait,"move_0" end
     end
@@ -2755,19 +3403,45 @@ function Dive.land(ped: string,s: Slide)
         if d.focusExit then d.focusExit=nil;Focus.stop(ped) end
         return
     end
-    local blend=math.clamp(d.recovery*0.35,0.26,0.36)
+    local blend=if not prone then 0.34 elseif d.sideSign then 0.24 elseif turn~=0 then 0.20 elseif d.key=="fwd" then 0.28 else 0.21
     local layer=stride and now()>=(Arms.throwUntil or -1)
-    if layer and Arms.on and not Arms.on.bare then
-        anim("stop",ped,Arms.on.dict,Arms.on.clip,1 / 0.22)
+    -- Match the grip fade to the forward push-up. The wrist keeps
+    -- tracking until aim has taken over, without a second grip on idle.
+    d.gripReleased=d.key=="fwd" or not prone or d.sideSign~=nil
+    if not d.keepGrip and (layer or d.gripReleased) and Arms.on and not Arms.on.bare then
+        anim("stop",ped,Arms.on.dict,Arms.on.clip,1 / (if d.gripReleased then blend else 0.13))
         Arms.on.bare=true
     end
-    local r=anim("play",ped,dict,clip,{blend_in=blend,blend_out=0.42,
+    -- The first 30% of stop_fwd_-45 sits up and folds back down.
+    -- Blend straight into its continuous push off the ground.
+    -- Over the filler, the fade of the pose above it is the blend.
+    local options: any={blend_in=if d.filler and not layer then 0.06 else blend,blend_out=0.21,
+        secondary_flags=if primary then 0 else 1,
         secondary=if layer then true else nil,movable=if layer then true else nil,
-        rate=math.clamp((if clip=="move_0" then 1.38 elseif prone then 1.17 else 1.32)/d.recovery,0.94,1.72)})
+        start_phase=if not prone then 0.30 elseif d.sideSign and turn~=0 then 0.04 else nil,
+        rate=if prone then math.clamp((if d.sideSign and turn~=0 then 1.21 elseif turn~=0 then 1.32 elseif clip=="move_0" then 1.30 else 1.17)/d.recovery,1.2,2.25)
+            else math.clamp(1.20/d.recovery,1.80,2.65)}
+    local r=anim("play",ped,dict,clip,options)
+    if turn~=0 and (type(r)~="table" or r.status=="unavailable") then
+        turn,clip=0,"turn_0"
+        r=anim("play",ped,dict,clip,options)
+    end
     if type(r)=="table" and r.status~="unavailable" then
+        if turn~=0 then
+            levelDive(ped,d)
+            d.roll,d.rear,d.appliedTilt=0,0,0
+            d.nativeTurn=turn
+        end
         d.bridge=true
         s.under=layer
-        if layer then s.old={dict=s.dict,clip=s.clip,at=s.rise+blend*0.80} end
+        -- A movable rise runs above the filler and would not replace it.
+        if layer and d.filler then anim("stop",ped,d.filler,"turn_0",1/0.16);d.filler=nil end
+        -- Retire the held flight/plant at the same time the get-up gains
+        -- weight. A movable rise runs on another track and can otherwise
+        -- expose the old backward dive again as the rise fades.
+        anim("stop",ped,s.dict,s.clip,1 / blend)
+        -- Give the body one update to vacate the secondary track first.
+        if d.protected and d.keepGrip then d.gripReturn=now()+0.055 end
         s.dict,s.clip=dict,clip
         detail(string.format("slide: %s landing at %.2f s, %s blend %.2f s, movable %s",d.key,now()-s.at,clip,blend,tostring(layer)))
     elseif d.focusExit then
@@ -2852,7 +3526,7 @@ function Dive.pushOff(ped: string,s: Slide,age: number,dt: number,vz: number): n
         -- timer. Wait for actual flexion, including after the clip blend.
         local loaded=(d.compression or 0)>=(if arc.running then 0.028 else 0.035)
             or ((d.currentLean or 0)>25 and (d.leanChange or 0)>15 and (d.compression or 0)>0.012)
-            or (d.key=="fwd" and (d.currentLean or 0)>39 and (d.leanChange or 0)>21)
+            or (d.key~="back" and (d.currentLean or 0)>39 and (d.leanChange or 0)>21)
         local earliest=if arc.running then 0.045 else 0.06
         if age<earliest or not loaded then
             if age>=0.27 then
@@ -2869,6 +3543,7 @@ function Dive.pushOff(ped: string,s: Slide,age: number,dt: number,vz: number): n
             return vz
         end
         arc.at,arc.z=age,s.z
+        if d.stride then d.initial=math.max(d.initial,s.v) end
         local h=arc.apex-math.max(0,s.z-floor-d.height)
         -- The leg drive adds half its duration times takeoff speed to
         -- height. Reserve that distance so we hit the requested apex.
@@ -2882,6 +3557,27 @@ function Dive.pushOff(ped: string,s: Slide,age: number,dt: number,vz: number): n
     if age>=arc.duration or (t>Dive.drive and t<Dive.drive+arc.v/arc.gravity and vz< -0.5) then
         arc.done=true
         return vz
+    end
+    -- Rolling over to aim behind takes longer than this low arc lasts. While
+    -- still rising, keep the height and upward speed and ease gravity so the
+    -- landing falls due 0.62 s after the push. A side dive starts with the
+    -- view already 90 degrees off, so count from there: a glance must not float.
+    local f=t-Dive.drive
+    local up=arc.v-arc.gravity*f
+    local side=math.abs(d.bearing or 0)
+    local view=if d.look then math.abs(d.look-d.yaw-d.bearing) else side
+    local swing=math.max(0,view-(arc.view or view))/math.max(dt,0.001)
+    arc.view=view
+    if not arc.eased and f>=0 and up>0.25 and d.key~="back"
+        and view>math.max(math.rad(50),side+math.rad(25)) and view+0.10*swing>math.max(math.rad(100),side+math.rad(50)) then
+        local high=arc.v*(0.5*Dive.drive+f)-0.5*arc.gravity*f*f
+        local left=arc.at+0.62-age
+        local soft=math.clamp(2*(high+up*left)/(left*left),5,arc.gravity)
+        arc.v=up+soft*f
+        arc.z+=high-(arc.v*(0.5*Dive.drive+f)-0.5*soft*f*f)
+        arc.gravity,arc.eased=soft,age
+        arc.duration=age+up/soft+math.sqrt(2*(high+up*up/(2*soft))/soft)
+        detail(string.format("slide: rolling over at %.3f s, arc eased to %.1f m/s2, landing due at %.3f s",age,soft,arc.duration))
     end
     local function rise(time: number): number
         if time<Dive.drive then
@@ -2908,16 +3604,23 @@ function Dive.contact(ped: string,s: Slide,age: number,supported: boolean)
     local solid=hit and up>=0.55 and not (what and call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",what,ped))
     d.floorZ=if solid then floor else nil
     local gap=if solid then s.z-floor-d.height else math.huge
+    d.closing=solid and d.clearance and d.clearance<0.65 and gap<d.clearance-0.0002
     d.clearance=gap
     -- Curbs and one missing ray are not evidence of a long fall.
     if gap>0.85 then
         d.deepSince=d.deepSince or age
-        if age-d.deepSince>=0.065 then d.overDrop=true end
+        if age-d.deepSince>=0.065 then d.overDrop=true;d.deepFall=true end
     else
         d.deepSince=nil
     end
     if age<0.36 then return end
     local falling=not arc or arc.done or (arc.at and age-arc.at>Dive.drive+arc.v/arc.gravity)
+    -- A distant probe can miss past a curb. Trust pavement directly
+    -- below the descending side dive, but never shorten a real fall.
+    if d.sideSign and d.overDrop and not d.deepFall and falling and d.closing
+        and gap<0.38 and gap>=-0.20 and d.ground and math.abs(floor-d.ground)<0.28 then
+        d.overDrop=false
+    end
     -- Supporting the knees can hold the root above its standing height.
     -- Once planted, allow for that offset through the landing blend.
     if supported then d.supportAt=age end
@@ -2942,6 +3645,10 @@ function Dive.contact(ped: string,s: Slide,age: number,supported: boolean)
     -- Absorb the extra forward speed on contact so the knees plant at the same pace.
     local landingLimit=if d.sideSign then d.speed+0.5 else d.speed
     d.impact,d.impactAt,d.contactSpeed=age,d.along,math.min(s.v,landingLimit)
+    -- On a steep side landing after a track transfer, levelling can
+    -- absorb the first part of the skid. Soften braking without extending
+    -- the recovery or applying position correction while banked.
+    d.bankedSkid=d.protected and d.sideSign and math.abs(d.appliedTilt or 0)>1.3
     if arc then arc.done=true end
     -- A single knee contact can bounce. Keep the plant in game time
     -- until the recovery clip is actually underway.
@@ -2957,98 +3664,313 @@ end
 -- because the engine's in-air flag often stays false during a scripted arc.
 function Dive.flatten(ped: string,s: Slide,age: number)
     local d=s.dive
-    if s.rise or d.impact or d.lowCeiling or d.dict~=Dive.prone or age<0.16 then return end
+    if s.rise then return end
+    if d.dict~=Dive.lunge or d.rollAt then return end
     local pushed=d.flight and d.flight.at
-    if pushed then
-        if age-pushed<0.08 then return end
-    elseif not d.inAir and not d.deepSince then
-        return
+    -- jump_rf holds the hips at standing height relative to the root.
+    -- Begin lowering them only in the last part of a confirmed descent.
+    -- Both clips are belly-down. Getting up still requires stable contact.
+    local arc=d.flight
+    local gap=d.clearance
+    -- A bank can bring contact forward by several frames. Start the
+    -- brace on a measured short descent, without starting a get-up.
+    local short=pushed and arc.duration and arc.v and age>=0.43 and age>pushed+Dive.drive+arc.v/arc.gravity
+        and d.floorZ and d.closing and gap<0.17 and not d.overDrop
+    local settle=not d.impact and pushed and arc.duration and d.floorZ and d.closing and not d.overDrop
+        and (short or (age>=0.43 and age>=arc.duration-0.11 and gap<0.29))
+    if not d.impact then
+        if not settle and (not d.deepSince or age-d.deepSince<0.065 or age<0.60) then return end
+        if (d.currentLean or 0)<32 and (d.leanChange or 0)<21 then return end
+        if d.advancedAt and age-d.advancedAt>0.12 then return end
     end
-    if (d.currentLean or 0)<32 and (d.leanChange or 0)<21 then return end
-    if d.advancedAt and age-d.advancedAt>0.12 then return end
     if anim("has_dict_loaded",Dive.belly)~=true then return end
-    -- Crossfade on the primary track without stopping the outgoing
-    -- stride. Leave the velocity, Focus clock and arm layer untouched.
-    local r=anim("play",ped,Dive.belly,Dive.bellyClip,{blend_in=0.25,blend_out=0.30,
-        rate=Dive.bellyRate,start_phase=Dive.bellyPhase,hold_last_frame=true,auto_request=false})
+    -- Sample the actual bank before levelling. Both shoulder clips
+    -- turn toward the stomach through their middle section. Enter after
+    -- the initial tumble, further along for a shallower side landing.
+    if not d.levelAt then d.through=Dive.exitRoll(d) end
+    local bank=d.touchBank or d.appliedTilt or 0
+    if d.through then bank=-d.through*math.max(math.abs(bank),math.rad(150)) end
+    local clip,phase,rate="front_03",0.29,1.06
+    local blend=if settle then 0.285 elseif d.impact then 0.24 else 0.25
+    local dict=Dive.belly
+    local shoulder=math.abs(bank)>math.rad(52) and not d.overDrop and (settle or d.impact)
+    local rear=Dive.ease((math.abs(bank)-math.rad(75))/math.rad(95))
+    if shoulder then
+        -- One crossfade from jump_rf into the settled shoulder. Playing
+        -- the transition and shoulder in succession caused two fast turns.
+        clip=if bank>0 then "right_03" else "left_04"
+        phase,rate,blend=0.50-0.07*rear,1.22,if d.sideSign then 0.35 else 0.265
+    end
+    -- Keep the body on the flight track through touchdown. A normal
+    -- movement task can take over the other track as soon as W is held.
+    local function plant(): any
+        return anim("play",ped,dict,clip,{blend_in=blend,blend_out=0.30,secondary_flags=1,
+            rate=rate,start_phase=phase,hold_last_frame=true,auto_request=false})
+    end
+    local r=plant()
+    if shoulder and (type(r)~="table" or r.status=="unavailable") then
+        dict,clip,phase,rate,blend=Dive.belly,"front_03",0.29,1.06,0.24
+        r=plant()
+    end
     if type(r)~="table" or r.status=="unavailable" then return end
-    detail(string.format("slide: %s to belly at %.3f s, %.3f s after push, lean %.1f deg",
-        d.clip,age,if pushed then age-pushed else -1,d.currentLean or 0))
-    s.dict,s.clip=Dive.belly,Dive.bellyClip
-    d.dict,d.clip,d.rate=s.dict,s.clip,Dive.bellyRate
-    d.rollAt=age
+    -- On the shared track the landing has already replaced the flight pose.
+    -- Stopping that pose too held the landing back, or cancelled it, and the
+    -- body floated on at hip height.
+    if not d.protected then anim("stop",ped,d.dict,d.clip,1 / (if shoulder then blend else blend-0.04)) end
+    detail(string.format("slide: %s to %s at %.3f s, %.3f s after push, lean %.1f deg",
+        d.clip,clip,age,if pushed then age-pushed else -1,d.currentLean or 0))
+    s.dict,s.clip=dict,clip
+    d.dict,d.clip,d.rate=s.dict,s.clip,rate
+    if clip~="front_03" then
+        d.touchBank=bank
+        d.bracedAt=age+blend+0.045*rear
+    end
+    d.rollAt,d.flightPhase=d.rollAt or age,phase
     d.blendedAt,d.lastPhase,d.advancedAt,d.lostAt=age,nil,nil,nil
     d.holdPhase,d.held=nil,nil
+end
+
+-- A backward dive starts on the movement track. The game claims that track
+-- about 0.3 s into a dive, and a new clip needs up to 0.06 s to show. Copy
+-- the pose to the track above while the original still plays, at the same
+-- phase, so there is nothing to see. Then put another clip in place of the
+-- original: a stop only reaches one of two equal clips, and the player lay
+-- down again after getting up. With no pistol grip to do that, use a whole
+-- body, once the copy covers it. An arm alone left the original there. A
+-- standing body, so a dive cut short does not show another lying one.
+function Air.fill(ped: string,d: any,ending: boolean?)
+    d.fillAt=nil
+    -- A dive that ends before this has both lying bodies. Replace the upper
+    -- one, let that run out, and leave the original for the stop.
+    if not ending then d.filler=Dive.stand end
+    anim("play",ped,Dive.stand,"turn_0",{secondary_flags=if ending then 1 else 0,start_phase=if ending then 0.85 else 0.97,rate=if ending then 1 else 0.02,
+        blend_in=if ending then 0.15 else 0.05,blend_out=0.16,hold_last_frame=not ending,ik_flags=d.looseLegs})
+end
+
+function Air.carry(ped: string,s: Slide,age: number)
+    local d=s.dive
+    if d.fillAt and age>=d.fillAt and not s.rise then Air.fill(ped,d) end
+    local arc=d.flight
+    if d.key~="back" or not (d.backGrip or d.bodyOnly) or d.carried or d.restores or d.rebinds or d.held or d.impact or s.rise or d.lostAt or d.powerOff or d.coast or d.lowCeiling
+        or not s.seen or not arc or not arc.at or age<math.max(0.20,arc.at+0.07) then return end
+    local t=call("ENTITY::GET_ENTITY_ANIM_CURRENT_TIME","h,u32,u32->f32",ped,vise.joaat(s.dict),vise.joaat(s.clip))
+    if type(t)~="number" or t<=0 or t>=0.8 then return end
+    local r=anim("play",ped,s.dict,s.clip,{start_phase=t,rate=d.rate,blend_in=0.15,blend_out=0.30,ik_flags=d.looseLegs,
+        secondary_flags=1,hold_last_frame=true,auto_request=false})
+    if type(r)~="table" or r.status=="unavailable" then return end
+    d.carried,d.protected,d.rebinds=true,true,1
+    d.blendedAt,d.lastPhase,d.advancedAt=age,t,age
+    if d.backGrip then
+        Dive.backMask(ped,0)
+        d.gripCheck=age+0.065
+    else
+        d.fillAt,d.fill=age+0.17,Air.fill
+    end
+    detail(string.format("slide: %s carried over at %.3f s, phase %.3f",s.clip,age,t))
+end
+
+-- The game sometimes accepts the landing clip and never starts it. The body
+-- then skims along at standing height until the get-up. Ask for it again,
+-- from the point it should have reached. Never pull a standing body down.
+function Air.replant(ped: string,s: Slide,age: number)
+    local d=s.dive
+    if d.tallSince and age-(d.tallSample or 0)<=0.055 then return end
+    if not d.rollAt or s.rise or d.overDrop or (d.replants or 0)>=3 or age-(d.blendedAt or 0)<0.08 then return end
+    if call("ENTITY::IS_ENTITY_PLAYING_ANIM","h,u32,u32,i32->b",ped,vise.joaat(s.dict),vise.joaat(s.clip),3)~=false then
+        -- It can also be marked as playing while stuck on its first frame.
+        local t=call("ENTITY::GET_ENTITY_ANIM_CURRENT_TIME","h,u32,u32->f32",ped,vise.joaat(s.dict),vise.joaat(s.clip))
+        if t~=0 or (d.flightPhase or 0)<0.05 then return end
+    end
+    d.replants=(d.replants or 0)+1
+    local phase=math.min(0.9,(d.flightPhase or 0)+0.6*(age-d.rollAt))
+    local r=anim("play",ped,s.dict,s.clip,{blend_in=0.14,blend_out=0.30,secondary_flags=1,
+        rate=d.rate,start_phase=phase,hold_last_frame=true,auto_request=false})
+    if type(r)~="table" or r.status=="unavailable" then return end
+    d.blendedAt,d.lostAt=age,nil
+    detail(string.format("slide: landing clip never started, asked again at %.3f s, phase %.3f",age,phase))
+end
+
+-- A native fall or turn can displace the flight task around 0.30 s.
+-- Ignore a one-frame loss and a false playing flag if the clip clock still
+-- advances. Only replace a genuinely missing flight, at its current pose.
+function Dive.restoreFlight(ped: string,s: Slide,age: number): boolean
+    local d=s.dive
+    local primary=d.openShoulders or d.bodyOnly or (d.frontAim and d.flight and d.flight.at~=nil)
+    if (not s.seen and not primary) or s.rise or d.impact or d.rollAt or d.dict~=Dive.lunge
+        or d.powerOff or d.coast or d.lowCeiling then return false end
+    local pushed=d.flight and d.flight.at
+    if not (pushed or d.inAir or d.deepSince or primary) then return false end
+    local t=call("ENTITY::GET_ENTITY_ANIM_CURRENT_TIME","h,u32,u32->f32",ped,vise.joaat(d.dict),vise.joaat(d.clip))
+    if type(t)=="number" and t>(d.lastPhase or d.entry)+0.002 and t<=1 then
+        d.lastPhase,d.advancedAt,d.lostAt=t,age,nil
+        d.flightActive=true
+        return true
+    end
+    if (d.restores or 0)>=4 or age>=0.70 then return false end
+    if primary and s.seen then
+        -- Ignore a one-frame flag flicker unless the engine has already
+        -- entered a fall. A moving phase above always wins.
+        -- At 30 fps one extra tick plus the animation queue can exhaust
+        -- the landing window. Require a reset phase as well as a missing
+        -- task before taking the short path on a long frame.
+        if not d.lossConfirmed and not (d.slowTurnFrame and t==0 and d.lastPhase and d.lastPhase>d.entry) then return false end
+    elseif age-d.lostAt<0.025 and s.seen then
+        return false
+    end
+    -- Measured jump_rf phase advances about 0.49 per game second at 1.13x.
+    -- Do not replay the push or reset velocity, aim, the roll or Focus.
+    local phase=math.max(d.lastPhase or d.entry,d.entry+age*0.49)
+    if phase>=0.80 then return false end
+    -- Falling and camera turns can keep claiming the primary track.
+    -- Give the full body the secondary track once. Retire only its mask,
+    -- keeping the live IK targets and bank through the transfer.
+    d.restores=(d.restores or 0)+1
+    if primary then
+        d.protected=true
+        local arm=Arms.on
+        if arm and arm.dive and not arm.bare then
+            anim("stop",ped,arm.dict,arm.clip,1/0.08)
+            arm.bare=true
+        end
+    end
+    -- After a long frame the old task has already faded. Reduce the
+    -- remaining transition so the standing pose cannot show through.
+    local blend=if primary then 0.060 else 0.075
+    if primary and d.sideSign then
+        blend=0.05
+    end
+    if primary and d.slowTurnFrame then blend=0.032 end
+    local r=anim("play",ped,d.dict,d.clip,{start_phase=phase,rate=d.rate,
+        blend_in=blend,blend_out=0.30,ik_flags=d.looseLegs,
+        secondary_flags=1,hold_last_frame=true,auto_request=false})
+    if type(r)~="table" or r.status=="unavailable" then return false end
+    d.blendedAt,d.lastPhase,d.advancedAt,d.lostAt=age,phase,age,nil
+    d.flightActive,d.holdBank=true,nil
+    detail(string.format("slide: continued %s after task loss at %.3f s, phase %.3f, camera %.0f deg",
+        d.clip,age,phase,math.deg((d.cameraYaw or d.yaw)-d.yaw)))
+    return true
 end
 
 -- Keep the extended part of the same clip through a long descent. The
 -- skeleton continues to aim, while the engine owns downward velocity.
 function Dive.hold(ped: string,s: Slide,age: number,lost: boolean): boolean
     local d=s.dive
-    if s.rise or age<0.25 or d.impact then return false end
+    -- Only the backward clip needs its extension held over a drop.
+    if d.key~="back" or s.rise or age<0.25 or d.impact then return false end
     if not lost then
-        -- The forward clip stays flat through an entire drop on its own.
-        if d.key=="fwd" then return false end
-        -- Leave the authored animation uninterrupted on level ground.
-        -- Extend it only when there is still a drop beneath the player.
         if not d.deepSince or age-d.deepSince<0.065 or age<0.42 then return false end
         if d.held or (d.currentLean or 0)<78 then return false end
-    elseif (d.rebinds or 0)>=2 then
+    elseif (d.rebinds or 0)>=4 or d.coast or (not d.inAir and (d.clearance or 0)<=0.20
+        and not (d.flight and d.flight.at and not d.flight.done)) then
         return false
     end
-    local phase=d.holdPhase
-    if not phase or d.key=="fwd" then
-        local t=call("ENTITY::GET_ENTITY_ANIM_CURRENT_TIME","h,u32,u32->f32",ped,vise.joaat(d.dict),vise.joaat(d.clip))
-        local rear=d.key=="back"
-        local low=if rear then 0.61 else 0.16
-        local high=if rear then 0.81 else 0.28
-        -- Preserve the measured pose. Only guess a phase for a lost track.
-        phase=if not lost and type(t)=="number" and t>0 and t<1 then t else (low+high)*0.5
-        if d.key=="fwd" then
-            -- A second interruption should continue from the latest frame.
-            phase=d.lastPhase or d.holdPhase or (if d.rollAt then Dive.bellyPhase else d.entry)
+    -- Continue from the measured phase on a genuine task loss. A fixed
+    -- replacement frame can put the body back into its opening lunge.
+    local t=call("ENTITY::GET_ENTITY_ANIM_CURRENT_TIME","h,u32,u32->f32",ped,vise.joaat(d.dict),vise.joaat(d.clip))
+    local phase=math.max(d.lastPhase or 0,d.holdPhase or 0,if type(t)=="number" and t<1 then t else 0)
+    if lost and type(t)=="number" and d.lastPhase and t>d.lastPhase+0.002 and t<=1 then
+        d.lastPhase,d.advancedAt=t,age
+        return true
+    end
+    if phase<=d.entry then phase=d.entry end
+    local rate=if d.deepSince then 0.22 else d.rate
+    -- A fall can cancel the primary task on consecutive ticks. Continue
+    -- the same supine phase once on the secondary track, without a push.
+    local body=d.backGrip or d.bodyOnly
+    local r=anim("play",ped,d.dict,d.clip,{start_phase=phase,rate=rate,
+        blend_in=if lost and body then 0.016 else 0.14,blend_out=0.28,
+        secondary_flags=if body and not lost then 0 else 1,hold_last_frame=true,auto_request=false})
+    if type(r)~="table" or r.status=="unavailable" then return false end
+    if lost then
+        d.rebinds=(d.rebinds or 0)+1
+        if body then
+            d.protected=true
+            if d.backGrip then
+                Dive.backMask(ped,0)
+                d.gripCheck=age+0.065
+            end
         end
     end
-    -- Continue through the extension instead of fixing the pose in place.
-    local rate=if d.key=="fwd" then d.rate elseif d.deepSince then 0.22 else 0.75
-    local r=anim("play",ped,d.dict,d.clip,{start_phase=phase,rate=rate,
-        blend_in=0.14,blend_out=0.28,hold_last_frame=true,auto_request=false})
-    if type(r)~="table" or r.status=="unavailable" then return false end
-    if lost then d.rebinds=(d.rebinds or 0)+1 end
     s.dict,s.clip=d.dict,d.clip
-    d.lastPhase,d.advancedAt=nil,nil
+    d.lastPhase,d.advancedAt=phase,age
     d.held,d.holdPhase,d.blendedAt,d.lostAt=true,phase,age,nil
     detail(string.format("slide: %s extended at %.2f s, phase %.3f, resumed %s",d.key,age,phase,tostring(lost)))
     return true
+end
+
+-- Grounded animation tasks can absorb almost all of a velocity request.
+-- Match only the missing part of the last frame, never bank a debt.
+-- Keep the current height and leave collision and vertical motion alone.
+function Dive.glide(ped: string,s: Slide,age: number)
+    local d=s.dive
+    local dt=age-(d.lastSkidTime or age)
+    local moved=d.along-(d.lastSkid or d.along)
+    d.lastSkid,d.lastSkidTime=d.along,age
+    if dt<=0 or dt>0.05 or d.inAir or age-d.impact<0.028 or not d.groundedSince or not d.floorZ
+        or math.abs(d.appliedTilt or 0)>0.25 or d.coast or d.overDrop or d.powerOff or d.lowCeiling or d.stoppedAt
+        or d.clearance< -0.07 or d.clearance>0.23 or moved< -0.012 then return end
+    local step=math.min(0.045,dt*2.95,dt*s.v-math.max(0,moved))
+    if step<0.001 then return end
+    local nx,ny=s.x+step*s.dx,s.y+step*s.dy
+    local ax,ay=nx+0.42*s.dx,ny+0.42*s.dy
+    local hit,_,floor,up=probe(ax,ay,d.floorZ+0.36,ax,ay,d.floorZ-0.72,ped)
+    if not hit or up<0.85 or math.abs(floor-d.floorZ)>0.065 then return end
+    if probe(s.x,s.y,d.floorZ+0.16,ax,ay,d.floorZ+0.16,ped) then return end
+    d.lastSkid+=step
+    call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET","h,v3,b,b,b,f32->",ped,nx,ny,s.z,true,true,false,0.0)
+end
+
+-- Only cover a scripted descent onto a nearby floor at launch height.
+-- Unknown surfaces, high drops and the rest of the dive keep normal physics.
+function Dive.cushion(ped: string,d: any,age: number)
+    local arc=d.flight
+    local near=arc and arc.at and not d.deepFall and d.floorZ and d.ground
+        and math.abs(d.floorZ-d.ground)<0.32 and d.clearance<0.32 and d.clearance>=-0.23
+    if d.guardPed then
+        if not near or age>=d.guardEnd or (d.impact and age-d.impact>=0.14) then
+            releaseLanding(d)
+        end
+    elseif near and not d.guardEnd and age>=0.36 and age<0.95
+        and (d.closing or d.impact) and age>arc.at+Dive.drive+arc.v/arc.gravity then
+        d.guardPed,d.guardEnd=ped,age+0.42
+        call("PED::SET_PED_CAN_RAGDOLL","h,b->",ped,false)
+    end
 end
 
 function Dive.step(ped: string,s: Slide,dt: number,want: boolean,age: number)
     local d = s.dive
     local x,y,z = s.x,s.y,s.z
     local cross=(x-d.x0)*s.dy-(y-d.y0)*s.dx
+    local priorAlong=d.along
     d.along=(x-d.x0)*s.dx+(y-d.y0)*s.dy
     if age<0.4 then d.wrongWay=math.max(d.wrongWay or 0,-d.along) end
     if not s.riseFading then d.drift=math.max(d.drift or 0,math.abs(cross)) end
     local air = call("ENTITY::IS_ENTITY_IN_AIR","h->b",ped)==true
     d.inAir=air
+    -- A script-driven ped's body can fall asleep on the ground and then ignore
+    -- part of the takeoff. Keep it awake until the landing.
+    if not d.impact and not s.rise then call("PHYSICS::ACTIVATE_PHYSICS","h->",ped) end
     if d.flight then
         d.peak=math.max(d.peak or 0,z-d.flight.z)
         if air then d.airtime=(d.airtime or 0)+dt end
     end
     local forward=d.key=="fwd"
-    local legs=forward or d.sideSign~=nil
+    local legs=d.key~="back"
     local supported=legs and d.kneeGap~=nil and d.kneeGap<=0.16 and age-(d.kneeAt or -1)<=0.065
     local rag=call("PED::IS_PED_RAGDOLL","h->b",ped)
     if rag or call("PED::IS_PED_SWIMMING","h->b",ped)
         or call("ENTITY::IS_ENTITY_DEAD","h->b",ped) or call("PED::IS_PED_IN_ANY_VEHICLE","h,b->b",ped,false) then
-        if forward then detail(if rag then "slide: forward ragdoll" else "slide: forward left ground or became unavailable") end
+        detail(string.format("slide: %s interrupted at %.3f s, ragdoll %s, clearance %.2f, roll %.1f",
+            d.key,age,tostring(rag),d.clearance or -1,math.deg(d.roll or 0)))
         over(ped,s,"dive interrupted",0.12)
         return
     end
     Dive.contact(ped,s,age,supported)
+    Dive.cushion(ped,d,age)
+    if d.gripCheck then Dive.checkGrip(ped,s,age) end
     -- End the driven part independently of contact. A missing surface
     -- must never turn a dive into continuous forward propulsion.
-    if not s.rise and (d.powerOff or age>=0.95 or d.along>=6.65) then
+    if not s.rise and (d.powerOff or age>=0.95 or d.along>=d.limit) then
         d.powerOff=true
         if not d.lastZ or z<d.lastZ-0.09 then
             d.lastZ,d.descendedAt=z,age
@@ -3065,20 +3987,36 @@ function Dive.step(ped: string,s: Slide,dt: number,want: boolean,age: number)
             return
         end
     end
+    Air.carry(ped,s,age)
+    Air.replant(ped,s,age)
     local playing=call("ENTITY::IS_ENTITY_PLAYING_ANIM","h,u32,u32,i32->b",ped,vise.joaat(s.dict),vise.joaat(s.clip),3)
+    d.flightActive,d.holdBank,d.lossConfirmed=playing==true,nil,nil
     if playing then s.seen=s.seen or age;d.lostAt=nil end
-    if playing==false and age-(d.blendedAt or 0)>0.13 and not s.rise then
+    -- A resumed clip can be taken away again at once. Look sooner then, or
+    -- the body stands up in the air before the loss is noticed.
+    if playing==false and age-(d.blendedAt or 0)>(if d.blendedAt then 0.08 else 0.13) and not s.rise then
+        local primary=d.frontAim or d.openShoulders or d.backGrip or d.bodyOnly
         d.lostAt=d.lostAt or age
+        if primary and s.seen and not d.impact and not d.rollAt then
+            d.slowTurnFrame=legs and dt>=0.026 and (d.cameraTravel or 0)>math.rad(30)
+            d.holdBank=age-d.lostAt<0.045
+            -- A dropped task and a simultaneous stop in travel confirm
+            -- loss before the standing blend becomes visible.
+            local stopped=not legs and priorAlong and d.along>0.25 and d.along-priorAlong<0.005
+            d.lossConfirmed=age>d.lostAt or stopped or call("PED::IS_PED_FALLING","h->b",ped)==true
+        end
         -- The engine can replace the primary animation on the exact tick
         -- of touchdown. Keep the plant and crossfade even if that happens.
         if d.impact and s.seen then
             -- Don't rewind to the flight pose if the engine drops the
             -- task on touchdown. The recovery will blend from this pose.
             d.contactBlend=true
-        elseif (air or (d.clearance or 0)>0.20) and Dive.hold(ped,s,age,true) then
+        elseif legs and Dive.restoreFlight(ped,s,age) then
+            playing=true
+        elseif not legs and s.seen and (d.lossConfirmed or age-d.lostAt>=0.045) and Dive.hold(ped,s,age,true) then
             d.lostAt=nil
-        elseif not forward or not s.seen or age-d.lostAt>=0.06 then
-            if forward then detail("slide: forward primary animation stopped") end
+        elseif not s.seen or age-d.lostAt>=0.14 then
+            detail(string.format("slide: %s lost %s, phase %.3f",d.key,d.clip,d.lastPhase or -1))
             over(ped,s,"dive interrupted",0.15)
             return
         end
@@ -3088,6 +4026,14 @@ function Dive.step(ped: string,s: Slide,dt: number,want: boolean,age: number)
         -- Stop driving it, but leave gravity alone if it is over a drop.
         local progress=call("ENTITY::GET_ENTITY_ANIM_CURRENT_TIME","h,u32,u32->f32",ped,vise.joaat(s.dict),vise.joaat(s.clip))
         if type(progress)=="number" then
+            -- The phase query can briefly return zero while the overlay
+            -- keeps playing. Ignore backward samples, keeping the real
+            -- progress watchdog alive for a genuinely frozen animation.
+            if (legs or d.lastPhase) and progress<(d.lastPhase or d.flightPhase or d.entry)-0.002 then
+                d.advancedAt=d.advancedAt or age
+                progress=d.lastPhase or d.flightPhase or d.entry
+                d.lastPhase=progress
+            end
             if not d.lastPhase or math.abs(progress-d.lastPhase)>0.002 then
                 d.lastPhase,d.advancedAt=progress,age
             elseif d.rollAt and progress>=0.97 then
@@ -3102,33 +4048,68 @@ function Dive.step(ped: string,s: Slide,dt: number,want: boolean,age: number)
                 end
                 d.powerOff=true
                 d.lastZ,d.descendedAt=d.lastZ or z,d.descendedAt or age
-                if not d.resumedPhase then
+                if not legs and not d.resumedPhase then
                     d.resumedPhase=true
                     Dive.hold(ped,s,age,true)
                 end
             end
         end
-        -- During a native fall the track can report playing even while
-        -- the body straightens. Restore the extended pose once in flight.
-        local stalled=air and age>0.43 and (d.clearance or 0)>0.20 and d.currentLean
-            and d.currentLean<(if forward then 32 else 68) and (d.drop or 0)<0.35 and not d.restored
-        if stalled then d.restored=true end
-        Dive.hold(ped,s,age,stalled==true)
+        if not legs then
+            -- A single shallow lean is normal. A torso that went flat
+            -- and is now vertical with the hips back at standing height
+            -- for several frames indicates actual loss of the body pose.
+            local displaced=d.tallSince and d.tallSample-d.tallSince>=0.045 and age-d.tallSample<=0.055
+                and (d.lean or 0)>45 and (d.drop or 0)>0.22 and air and (d.rebinds or 0)<=(if d.carried then 1 else 0)
+                and (d.clearance or 0)>0.20 and not d.powerOff
+            Dive.hold(ped,s,age,displaced==true)
+        end
     end
     -- Let the stomach and forearms settle through the skid. A knee can
     -- make contact while the chest is still well above the ground.
     local planted=d.impact and d.groundedSince and not air
-    local settled=if forward then 0.16 elseif d.key=="back" then 0.14 else 0.10
-    local readyToRise=planted and age>=math.max(0.58,d.groundedSince+settled)
-    if forward and readyToRise and not s.rise and d.floorZ then
+    local settled=if forward then 0.16 else 0.14
+    local readyToRise=planted and age>=math.max(0.58,d.groundedSince+settled,d.bracedAt or 0)
+    -- If locomotion beat the handoff, do not put a standing character
+    -- back into a prone plant. Require consecutive upright samples.
+    if legs and planted and not d.rollAt and not s.rise and d.tallSince
+        and age-d.tallSample<=0.055 and d.tallSample-d.tallSince>=0.035
+        and (not playing or (d.restores and age-(d.advancedAt or age)>0.045)) then
+        Dive.finished=now()
+        over(ped,s,"dive already upright",0.12)
+        return
+    end
+    if not legs and planted and not s.rise and d.tallSince
+        and d.tallSample-d.tallSince>=0.065 and age-d.tallSample<=0.055
+        and age-d.groundedSince>=0.055 and d.floorZ then
+        local hx,_,hz=bone_at(ped,HIPS)
+        if hx and hz-d.floorZ>0.72 then
+            -- Skip the seated recovery if already back on both feet.
+            -- End the dive now so neither input nor aim stays captured.
+            Dive.finished=now()
+            over(ped,s,"back already upright",0.12)
+            return
+        end
+    end
+    if legs and readyToRise and not s.rise and d.floorZ then
         local cx,_,cz=bone_at(ped,Dive.chest)
         local wait=age-d.groundedSince
-        if cx and cz-d.floorZ>0.34 and wait<0.24 then
+        local upright=cx and cz-d.floorZ>0.85 and (d.currentLean or 0)<50
+        if (forward or upright) and cx and cz-d.floorZ>0.34 and wait<0.24 then
             readyToRise=false
-        else
+        elseif upright then
+            -- If locomotion won the blend, a prone get-up would pull a
+            -- standing player back to their knees. Release controls once.
+            Dive.finished=now()
+            over(ped,s,"dive already upright",0.20)
+            return
+        elseif forward then
             detail(string.format("slide: belly landing %.3f s, chest %.2f m, speed %.2f m/s",
                 wait,if cx then cz-d.floorZ else -1,s.v))
         end
+    end
+    -- Get onto the forearms before planting a knee after a rear turn.
+    if readyToRise and math.abs(d.appliedTilt or 0)>math.rad(if d.sideSign then 2 else 12) and age-d.groundedSince<0.38 then
+        readyToRise=false
     end
     if not s.rise and readyToRise
         and (forward or (d.drop or 0)>0.38 or age>=0.76) then
@@ -3139,46 +4120,54 @@ function Dive.step(ped: string,s: Slide,dt: number,want: boolean,age: number)
         Focus.stop(ped)
         detail(string.format("slide: Focus handoff %.3f s into rise, speed %.2f m/s",now()-s.rise,s.v))
     end
-    if s.old and now()>=s.old.at then end_old(ped,s) end
     local recovery = d.recovery
     local phase = if s.rise then (now()-s.rise)/recovery else 0
     d.recovering=math.min(phase,1)
     if s.rise and d.stoppedAt then d.freeMove=true end
     if phase>=1 then
+        if not legs and d.bridge and s.riseFading and playing then
+            anim("stop",ped,s.dict,s.clip,1/0.08)
+        end
         Dive.finished=now()
         over(ped,s,d.key.." dive",0.25)
         return
     end
-    local fadeAt=if not d.bridge then 0.30 elseif moving() then 0.52 elseif d.standing then 0.63 else 0.71
+    local fadeAt=if not d.bridge then 0.30 elseif d.key=="back" then 0.70
+        elseif d.sideSign and not d.rearRise then 0.82 elseif d.nativeTurn then 0.88 elseif d.rearRise then 0.72 elseif moving() then 0.44 elseif d.standing then 0.63 else 0.71
     if phase>fadeAt and not s.riseFading then
         s.riseFading=true
         anim("stop",ped,s.dict,s.clip,1 / math.clamp(recovery*(1-phase),0.08,0.42))
     end
-    if not s.riseFading then Dive.face(ped,d,dt,want) end
+    -- SET_ENTITY_ROTATION clears all three velocity components immediately.
+    -- Sample before rotating so the fall, braking and edge carry survive.
+    local actualX,actualY,vz=call("ENTITY::GET_ENTITY_VELOCITY","h,i32->v3",ped,-1)
+    local wasTilted=d.tiltYaw~=nil
+    if not s.riseFading and not ((forward or d.keepGrip) and s.handedOff and not d.tiltYaw) then Dive.face(ped,d,dt,want) end
     if want then
         Gun.begin()
         if not s.aim then Gun.m.up_at=now() end
         Gun.step(ped,s,z,dt)
     end
-    Dive.pose(ped,s,dt)
-    if forward and playing then Dive.flatten(ped,s,age) end
     s.aim=want
+    Dive.pose(ped,s,dt)
+    if legs and (playing or d.impact) and not d.rollAt then Dive.flatten(ped,s,age) end
     if d.freeMove then return end
     if not s.riseFading and (not s.rise or d.bridge or phase<0.25) then
-        local actualX,actualY,vz=call("ENTITY::GET_ENTITY_VELOCITY","h,i32->v3",ped,-1)
         if type(vz)~="number" then vz=0 end
         if forward and d.health then d.minVz=math.min(vz,d.minVz or 0) end
         if d.powerOff and not d.impact then
             if legs and not air and (d.clearance or 0)<0.40 then
                 Dive.supportLegs(ped,s,age,dt,vz)
             end
-            -- Let the engine carry an actual fall. Never rewrite forward
-            -- velocity in the air, and don't replay saved speed on impact.
+            -- Let gravity carry the fall. Restore only the velocity this
+            -- tick's roll erased, never the speed from a previous frame.
             if type(actualX)=="number" then s.v=math.clamp(actualX*s.dx+actualY*s.dy,0,s.v) end
             -- Limit carry after a stalled descent at the higher lunge speed.
             if age-d.descendedAt>=(if forward then 0.065 else 0.10) then
                 s.v=0
                 call("ENTITY::SET_ENTITY_VELOCITY","h,v3->",ped,0,0,math.min(0,vz))
+            elseif (wasTilted or d.tiltYaw) and type(actualX)=="number" then
+                call("ENTITY::SET_ENTITY_VELOCITY","h,v3->",ped,actualX,actualY,vz)
             end
             return
         end
@@ -3186,9 +4175,17 @@ function Dive.step(ped: string,s: Slide,dt: number,want: boolean,age: number)
         local arc=d.flight
         -- Ease the final centimetres of our own jump on level ground.
         -- Leave real falls off ledges and an unknown floor to the game.
-        if arc and arc.at and not d.overDrop and d.floorZ
+        if arc and arc.at and (not d.overDrop or d.guardPed) and d.floorZ
             and d.clearance<0.18 and vz<0 and age>arc.at+Dive.drive+arc.v/arc.gravity then
-            local speed=1.1+2.6*Dive.ease(d.clearance/0.18)
+            local speed=if d.key=="back" then 1.1+2.6*Dive.ease(d.clearance/0.18)
+                else 0.85+2.25*Dive.ease(d.clearance/0.18)
+            if d.sideSign then speed=math.min(speed,0.70+2.2*Dive.ease(d.clearance/0.18)) end
+            -- If the root is already touching, don't drive it farther
+            -- through the floor while waiting for the native air flag.
+            if d.clearance<=0 or (legs and d.clearance<0.055 and age<arc.duration-0.09) then
+                speed*=Dive.ease(d.clearance/0.055)
+                if d.clearance>0 then speed=math.max(0.38,speed) end
+            end
             vz=math.max(vz,-speed)
         end
         if d.focusPending and not s.rise and not d.impact and (not arc or arc.at or arc.done) then
@@ -3200,14 +4197,17 @@ function Dive.step(ped: string,s: Slide,dt: number,want: boolean,age: number)
             -- Friction takes speed off at contact. Don't accelerate again
             -- to recover a missing centimetre while the feet are planted.
             local left=math.clamp(1-(age-d.impact)/Dive.skid,0,1)
-            s.v=d.contactSpeed*left*left
+            if left<0.10 then left=0 end
+            s.v=d.contactSpeed*left*(if d.bankedSkid then math.sqrt(left) else left)
             lateral*=left
             if left==0 and not d.stoppedAt then d.stoppedAt=d.along end
         elseif d.coast then
             s.v=d.coast
             lateral=0
         elseif arc and not arc.at and not arc.done then
-            s.v=d.initial
+            local plant=d.plantSpeed or d.initial
+            local stride=d.stride or d.initial
+            s.v=plant+(stride-plant)*Dive.ease(age/0.145)
             lateral*=0.25
         else
             d.driveAt=d.driveAt or age
@@ -3220,9 +4220,17 @@ function Dive.step(ped: string,s: Slide,dt: number,want: boolean,age: number)
             local errorAlong=d.driveFrom+d.speed*elapsed-lost-d.along
             local gain=1-Dive.ease((elapsed-0.50)/0.30)
             -- A blocked stride should not produce a burst into the landing.
-            local extra=if forward then 0.25 else 1.0
+            local extra=if forward then 0.25 elseif d.sideSign then 0.40 else 1.0
             s.v=math.clamp(speed+math.clamp(6*errorAlong,-1.0,extra)*gain,0,d.speed+extra)
             lateral*=gain
+        end
+        -- Do not drive the lower shoulder into a rising curb while
+        -- the collision capsule is still banked. Release on contact.
+        if d.sideSign and d.levelAt and not d.impact and not d.overDrop and d.floorZ and d.closing
+            and (math.abs(cross)>0.32 or d.floorZ>(d.ground or d.floorZ)+0.055) then
+            local k=Dive.ease(d.clearance/0.18)
+            s.v=math.min(s.v,d.speed*(0.62+0.43*k))
+            lateral*=k
         end
         local vx,vy=s.dx*s.v+s.dy*lateral,s.dy*s.v-s.dx*lateral
         local ahead=0.55+s.v*dt
@@ -3236,6 +4244,7 @@ function Dive.step(ped: string,s: Slide,dt: number,want: boolean,age: number)
                 return
             end
         end
+        if d.impact and s.v>0 then Dive.glide(ped,s,age) end
         if legs and (not d.inAir or d.impact or (d.sideSign and not d.overDrop)) and (d.clearance or 0)<0.40 then
             vz=Dive.supportLegs(ped,s,age,dt,vz)
         end
@@ -3243,6 +4252,17 @@ function Dive.step(ped: string,s: Slide,dt: number,want: boolean,age: number)
     else
         s.v=0
     end
+end
+
+-- Let native locomotion turn around when the player runs back.
+-- Test intent against travel, including a camera turn with W held.
+function Gait.reversing(dx: number,dy: number): boolean
+    if not moving() then return false end
+    local _,_,yaw=call("CAMERA::GET_GAMEPLAY_CAM_ROT","i32->v3",2)
+    if type(yaw)~="number" then return false end
+    if math.abs(yaw)>6.4 then yaw=math.rad(yaw) end
+    local _,x,y=Dive.direction(yaw)
+    return x*dx+y*dy < -0.5
 end
 
 local function sprint_on(ped: string, c: any)
@@ -3254,7 +4274,8 @@ local function sprint_on(ped: string, c: any)
     end
     local v = math.sqrt(vx * vx + vy * vy)
     local goal = c.v * (1 - math.max(age - 0.4, 0) * 0.35) -- lets go bit by bit: no jolt where the game runs slower than that
-    if age > 1.2 or not moving() or slide or vise.input.is_down("RMB") or vise.input.pad_is_down("LT") or not able(ped) then
+    if age > 1.2 or not moving() or slide or vise.input.is_down("RMB") or vise.input.pad_is_down("LT")
+        or not able(ped) or Gait.reversing(c.dx,c.dy) then
         carry = nil
         Gait.free()
         return
@@ -3301,12 +4322,16 @@ local function update(ped: string, s: Slide, x: number, y: number, z: number, dt
         s.turnRate = 0
         s.backstep = (s.backstep or 0) * math.exp(-dt * 7)
     end
+    local earlyAim=Gun.earlyAim(s)
+    if earlyAim and s.handedOff then s.dot=false end
     if not s.rise or now() - s.rise < (if s.dive then s.dive.recovery else cfg.rise) * AIM_HANDOFF then
         for _, c in OFF do
             call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, c, false)
         end
-        for _, c in GUN do
-            call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, c, false)
+        if not earlyAim then
+            for _, c in GUN do
+                call("PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, c, false)
+            end
         end
     end
     if s.dive then
@@ -3316,31 +4341,31 @@ local function update(ped: string, s: Slide, x: number, y: number, z: number, dt
     if s.old and now() >= s.old.at then
         end_old(ped, s)
     end
-    if not s.rise and since <= 0.6 then
-        local e = s.early or { next = 0, body = {}, hips = {} }
-        s.early = e
-        if since >= e.next then
-            local hx, hy = bone_at(ped, HIPS)
-            if hx and e.hx and since > e.t then
-                table.insert(e.body, string.format("%.1f", ((x - e.x) * s.dx + (y - e.y) * s.dy) / (since - e.t)))
-                table.insert(e.hips, string.format("%.1f", ((hx - e.hx) * s.dx + (hy - e.hy) * s.dy) / (since - e.t)))
-            end
-            e.x, e.y, e.hx, e.hy, e.t, e.next = x, y, hx, hy, since, since + 0.05
-        end
-    end
     local held = since - s.base[1] > 0.08 and s.went - s.base[2] < (s.wished - s.base[3]) * 0.5 -- the push doesn't move you
     local gone = since - s.played > (if not s.rise and (held or s.shaken > 0 and not want) then 0.12 else 0.2) and call("ENTITY::IS_ENTITY_PLAYING_ANIM", "h,u32,u32,i32->b", ped, vise.joaat(s.dict), vise.joaat(s.clip), 3) == false
     if not gone and not s.seen and call("ENTITY::IS_ENTITY_PLAYING_ANIM", "h,u32,u32,i32->b", ped, vise.joaat(s.dict), vise.joaat(s.clip), 3) == true then
         s.seen = since
-    end
-    if gone and not s.cut and not s.riseFading then
-        s.cut = string.format("%s gone at %.2f s, aiming %s", s.clip, since, tostring(aiming))
     end
     local tossing = Arms.toss(ped, s, dt)
     if s.rise then
         local phase = (now() - s.rise) / math.max(cfg.rise, 0.2)
         if not tossing and not s.under and s.sprint and moving() and Arms.on and Arms.on.bare then
             s.runningRise = true
+        end
+        if s.under and not tossing and not want and Gait.reversing(s.dx,s.dy) then
+            -- An opposite stride must not fight the old velocity or a
+            -- forced sprint while the get-up is still blending out.
+            carry=nil
+            Gait.free()
+            if now()-s.rise>=math.min(0.18,cfg.rise*0.4) then
+                over(ped,s,"turn back into run",0.28)
+            end
+            return
+        end
+        if s.under and s.runFree and not s.riseFading and not tossing
+            and now()-s.rise>=math.min(0.50,cfg.rise*0.56) then
+            s.riseFading=true
+            anim("stop",ped,s.dict,s.clip,1 / math.clamp(cfg.rise*(1-phase),0.08,0.28))
         end
         -- Start locomotion under the existing grip. Stop takes a blend
         -- rate, so give the body time to crossfade before freeing the hand.
@@ -3564,9 +4589,73 @@ end
 -- reports that the button does nothing (a DualSense, 20 Dec).
 local PS_NAME: { [string]: string } = { A = "Cross", B = "Circle", X = "Square", Y = "Triangle", LB = "L1", RB = "R1", LS = "L3", RS = "R3" }
 local Pad: any = { seen = nil, next = 0, told = -9 }
-function Pad.button(): string
-    return if cfg.pad == "off" then "off" else cfg.pad .. (if PS_NAME[cfg.pad] then " / " .. PS_NAME[cfg.pad] else "")
+function Pad.name(button: string): string
+    if button=="off" then return "Off" end
+    if PS_NAME[button] then return button.." / "..PS_NAME[button] end
+    return (button:gsub("DPAD_", "D-pad "))
 end
+function Pad.button(): string
+    return Pad.name(cfg.pad)
+end
+
+-- VISE Menu runs separately from the floating Luau settings window.
+-- Publish explicit choices so the controller can navigate the trainer
+-- without its Accept or Back button being captured as a new binding.
+Pad.switches = {
+    {"on","Enable mod","Turn Slide on or off."},
+    {"slides","Enable slides","Run and press the slide button."},
+    {"dive","Enable dives","Double-tap Space while moving to dive."},
+}
+function Pad.refresh()
+    local page=Pad.page
+    for _,row in Pad.switches do page:set_toggle(row[1],cfg[row[1]]) end
+    if Pad.binding~=cfg.pad then
+        for _,button in PADS do
+            local label=if button=="off" then "Disable controller button" else "Slide button  "..Pad.name(button)
+            page:set_label("pad_"..button,label..(if button==cfg.pad then "  [selected]" else ""))
+        end
+        Pad.binding=cfg.pad
+    end
+    if Pad.bridge:is_dirty() and not Pad.bridge:sync(false) then
+        Pad.nextPoll=vise.time.clock()+2
+        log_once("VISE could not publish the Slide extension menu")
+    end
+end
+function Pad.register()
+    if not vise.menu or not vise.menu.sync or not vise.menu.poll_cmd then return end
+    local bridge=require("menu_bridge").new()
+    local page=bridge:add_menu("slide","Slide","Choose a controller button for sliding. Changes save automatically.")
+    for _,row in Pad.switches do
+        local key=row[1]
+        page:add_toggle(key,row[2],row[3],cfg[key],function(on: boolean)
+            cfg[key],changed=on,now()
+        end)
+    end
+    for _,button in PADS do
+        page:add_action("pad_"..button,Pad.name(button),
+            if button=="off" then "Keep the keyboard binding only."
+            else "Use "..Pad.name(button).." to slide while running. Press again during a slide for Focus.",
+            function()
+                cfg.pad,changed=button,now()
+                Pad.seen=nil
+                Pick.on={till=vise.time.clock()+0.5}
+            end)
+    end
+    Pad.page,Pad.bridge,Pad.nextPoll=page,bridge,0
+    Pad.refresh()
+end
+function Pad.poll()
+    local t=vise.time.clock()
+    if t<Pad.nextPoll then return end
+    Pad.nextPoll=t+0.05
+    Pad.bridge:poll()
+    Pad.refresh()
+end
+if not pcall(Pad.register) then
+    Pad.bridge=nil
+    log_once("Slide extension unavailable, check scripts/lib/menu_bridge.luau")
+end
+
 function Pad.tell()
     if now() < Pad.next then
         return
@@ -3601,12 +4690,20 @@ vise.on_tick(function(dt: number)
         dt = frame
     end
     clock += dt
+    -- Poll while disabled so users can turn the mod back on.
+    if Pad.bridge and not pcall(Pad.poll) then
+        Pad.bridge=nil
+        log_once("Slide extension disconnected")
+    end
     if changed and now() - changed > 1 then
         changed = nil
         vise.storage.set("settings", cfg)
     end
     dt = math.clamp(dt, 0.0002, 0.05)
     local ped = call("PLAYER::PLAYER_PED_ID", "->h")
+    if slide and slide.dive and slide.dive.guardPed and (slide.dive.guardPed~=ped or not vise.native.handle_valid(ped)) then
+        releaseLanding(slide.dive)
+    end
     if not cfg.on or not (cfg.slides or cfg.dive) or not vise.native.handle_valid(ped) then
         Dive.reset()
         if slide and vise.native.handle_valid(ped) then over(ped,slide,"disabled",0.20) end
@@ -3619,6 +4716,7 @@ vise.on_tick(function(dt: number)
     end
     local x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, false)
     if type(x) ~= "number" then
+        if slide then releaseLanding(slide.dive) end
         return
     end
     if #swept > 0 then
@@ -3640,7 +4738,7 @@ vise.on_tick(function(dt: number)
     end
     local s = slide
     if s then
-        if s.dive and s.riseFading then
+        if s.dive and Dive.canQueue(s) then
             -- Buffer the next double tap during the handoff. It cannot
             -- start another primary task until this one has blended out.
             Dive.input(ped,x,y,z)
@@ -3662,10 +4760,11 @@ vise.on_tick(function(dt: number)
         Arms.look()
         update(ped, s, x, y, z, dt)
         Cross.step(dt, slide)
-        Trace.step(ped, "r")
-        local wide = slide == s and (cfg.zoom > 1.01 or cfg.follow) and (if s.dive then (s.dive.recovering or 0)<0.72 else not (s.rise and now() - s.rise > cfg.rise * 0.4))
+        -- Start the camera return as soon as a forward or pistol back rise starts.
+        local earlyAim = Gun.earlyAim(s)
+        local wide = not earlyAim and slide == s and (cfg.zoom > 1.01 or cfg.follow) and (if s.dive then (s.dive.recovering or 0)<0.72 else not (s.rise and now() - s.rise > cfg.rise * 0.4))
         View.follow(ped, dt, wide and (s.dive~=nil or not s.rise))
-        View.step(wide)
+        View.step(wide, if earlyAim then 130 else nil)
         return
     end
     if View.cam then
@@ -3693,7 +4792,6 @@ vise.on_tick(function(dt: number)
     if not carry then
         Gait.free()
     end
-    Trace.step(ped, if carry then "c" else "")
     local l = last
     last = { x = x, y = y, z = z, who = ped }
     if l and l.who == ped then
@@ -3736,7 +4834,7 @@ vise.ui.on_menu(function()
         took("slides", vise.ui.checkbox("Enable slides", cfg.slides))
         took("dive", vise.ui.checkbox("Enable dives", cfg.dive))
         if cfg.dive then
-            vise.ui.text(if cfg.slides and cfg.key=="SPACE" then "Rebind Slide to free Space for dives." else "Double-tap Space + W / A / S / D to dive.")
+            vise.ui.text(if cfg.slides and cfg.key=="SPACE" then "Rebind Slide to free Space for dives." else "Double-tap Space with WASD or left stick. Diagonals work too.")
         end
         Pick.row("key", "Slide key")
         took("pad", "off", Pick.row("pad", "Slide button, controller"))
@@ -3785,10 +4883,18 @@ vise.ui.on_menu(function()
 end)
 
 vise.on_unload(function()
-    if slide and slide.dive then
+    -- A script reload can occur between starting the get-up and retiring
+    -- the previous slide. Release both named clips without clearing tasks.
+    local active=slide
+    if active then
+        releaseLanding(active.dive)
         pcall(function()
             local ped=vise.native.call("PLAYER::PLAYER_PED_ID","->h")
-            anim("stop",ped,slide.dict,slide.clip,1 / 0.2)
+            if not vise.native.handle_valid(ped) then return end
+            levelDive(ped,active.dive)
+            if active.dive and active.dive.filler then anim("stop",ped,active.dive.filler,"turn_0",1/0.16) end
+            end_old(ped,active)
+            if not active.riseFading then anim("stop",ped,active.dict,active.clip,1 / 0.2) end
         end)
     end
     if Arms.on then
@@ -3808,4 +4914,4 @@ vise.on_unload(function()
         pcall(vise.storage.set, "settings", cfg)
     end
 end)
-vise.log("Slide 0.36.26 loaded, slides " .. tostring(cfg.slides) .. ", dives " .. tostring(cfg.dive))
+vise.log("Slide 0.36.67 loaded, slides " .. tostring(cfg.slides) .. ", dives " .. tostring(cfg.dive))
