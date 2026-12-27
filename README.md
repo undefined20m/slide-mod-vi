@@ -106,6 +106,7 @@ For the slide throw animation, leave **Aim and shoot during it** and **The gun p
 - The gun can point away from the crosshair during a fast camera turn in a dive. Collisions can interrupt the landing.
 - After a rifle or empty-handed backward dive is cut short just after takeoff, the character can take a moment to straighten up.
 - Some PlayStation controllers are not detected on older VISE versions. Update VISE to 0.9.7. If the button still does nothing, look for “controller seen” in `vise.log` with detailed Slide logging enabled.
+- When VISE sees no controller, the mod reads the game’s own controls instead. The buttons then follow the game’s Standard layout: B / Circle is whatever the game uses to crouch. LB and the D-pad can’t be used as the slide button this way.
 - Some picked-up guns, including the Klose K17, can leave the hand without a visible arm swing during a slide. With detailed Slide logging enabled, look for “throw arm not guided” in `vise.log`.
 - The gun may point away from the crosshair in a slide. Shots still go to the crosshair. Over the first slides with a gun the mod tries several ways to move the arm and keeps the best one.
 - Another game build can break the mod, because it calls the game's functions directly.

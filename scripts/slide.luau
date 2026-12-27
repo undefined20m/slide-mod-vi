@@ -92,6 +92,64 @@ local function call(name: string, sig: string, ...: any): (any, any, any)
     return a, b, c
 end
 
+-- Where VISE sees no controller, the game is asked for its own controls: a runner can read a pad itself (Tequila does with
+-- PlayStation ones) without VISE finding it. Buttons by what they do on foot in the game's Standard layout, so with another
+-- layout they follow the action, not the button. The ones that are not here do nothing.
+local input: any
+do
+    local real: any = vise.input
+    local CONTROLS = { A = "JUMP", B = "DUCK", X = "RELOAD", Y = "ENTER", RB = "COVER", LS = "SPRINT", RS = "LOOK_BEHIND", LT = "AIM", RT = "ATTACK" }
+    -- The same controls' keys: held or just let go, it was not the controller. (Aiming and shooting: either will do.)
+    local KEY = { A = "SPACE", B = "C", X = "R", Y = "F", RB = "Q", LS = "SHIFT" }
+    local down: { [string]: boolean }, was: { [string]: boolean }, keyAt: { [string]: number } = {}, {}, {}
+    local lr, ud = vise.joaat("INPUT_MOVE_LR"), vise.joaat("INPUT_MOVE_UD")
+    local hashes: { [string]: number } = {}
+    for button, name in CONTROLS do
+        hashes[button] = vise.joaat("INPUT_" .. name)
+    end
+    local own = true -- VISE's reading is used: it has a controller, or is too old to say
+    input = setmetatable({}, { __index = real })
+    -- Once a tick, before anything asks. A press is down now and up the tick before: the game's own "just pressed" can fall between two ticks.
+    function input.poll()
+        own = type(real.pad_connected) ~= "function" or real.pad_connected() == true
+        was, down = down, {}
+        if own then
+            return
+        end
+        for button, hash in hashes do
+            local key = KEY[button]
+            if key and real.is_down(key) then
+                keyAt[button] = clock
+            end
+            local byKey = keyAt[button] ~= nil and clock - keyAt[button] < 0.2
+            down[button] = not byKey and call("PAD::IS_CONTROL_PRESSED", "i32,u32->b", 0, hash) == true
+        end
+    end
+    function input.pad_is_down(button: string): boolean
+        if own then
+            return real.pad_is_down(button)
+        end
+        return down[button] == true
+    end
+    function input.pad_just_pressed(button: string): boolean
+        if own then
+            return real.pad_just_pressed(button)
+        end
+        return down[button] == true and was[button] == false
+    end
+    function input.pad_axis(axis: string): number
+        if own then
+            return real.pad_axis(axis)
+        end
+        local hash = if axis == "LX" then lr elseif axis == "LY" then ud else nil
+        local v = if hash then call("PAD::GET_CONTROL_NORMAL", "i32,u32->f32", 0, hash) else nil
+        if type(v) ~= "number" then
+            return 0
+        end
+        return if axis == "LY" then -v else v -- the game has up as less than nothing
+    end
+end
+
 local function anim(what: string, ...: any): any
     local ok, r = pcall(vise.anim[what], ...)
     if not ok then
@@ -547,7 +605,7 @@ end
 
 function Gun.observe(ped: string)
     local prev=Gun.normal
-    local held=vise.input.is_down("LMB") or vise.input.pad_is_down("RT")
+    local held=input.is_down("LMB") or input.pad_is_down("RT")
     if held then Gun.watchUntil=now()+0.10
     elseif prev then prev.held=false end
     if not held and now()>(Gun.watchUntil or -1) then
@@ -593,7 +651,7 @@ end
 -- A shot of your own gun, by the game, as if the trigger was pulled. A note is stored before the very first one and taken away
 -- two seconds later: if the game dies in between it is never done again.
 function Gun.shoot(ped: string, m: any, dive: any?)
-    local i = vise.input
+    local i = input
     local click = i.just_pressed("LMB") or i.pad_just_pressed("RT")
     local held = i.is_down("LMB") or i.pad_is_down("RT")
     local gun = call("WEAPON::GET_SELECTED_PED_WEAPON", "h->u32", ped) or 0
@@ -1303,7 +1361,7 @@ end
 
 -- How the gun lies when the game itself aims, once for each kind: to compare.
 function Arms.compare(ped: string)
-    if not (vise.input.is_down("RMB") or vise.input.pad_is_down("LT")) then
+    if not (input.is_down("RMB") or input.pad_is_down("LT")) then
         Arms.aims = nil
         return
     end
@@ -1379,7 +1437,7 @@ function Gun.step(ped: string, s: Slide, z: number, dt: number)
     end
     m.shooting = shooting
     m.shots += if shooting then 1 else 0
-    m.trigger += if vise.input.is_down("LMB") or vise.input.pad_is_down("RT") then 1 else 0
+    m.trigger += if input.is_down("LMB") or input.pad_is_down("RT") then 1 else 0
     local nativeAim = call("PLAYER::IS_PLAYER_FREE_AIMING", "i32->b", call("PLAYER::PLAYER_ID", "->i32") or 0) == true
     local earlyAim=Gun.earlyAim(s)
     if s.dive and (nativeAim or earlyAim or (shooting and s.rise and now()-s.rise>=s.dive.recovery*AIM_HANDOFF)) then
@@ -1691,7 +1749,7 @@ function Pick.look(): string?
         return nil
     end
     local t = vise.time.clock()
-    if t > c.till or c.key and vise.input.is_down("ESC") then
+    if t > c.till or c.key and input.is_down("ESC") then
         Pick.on = nil
         return nil
     elseif not c.key then
@@ -1700,7 +1758,7 @@ function Pick.look(): string?
     local held, first = c.held or {}, c.held == nil
     c.held = held
     for _, k in if c.key == "pad" then PADS else KEYS do
-        local down = k ~= "off" and (if c.key == "pad" then vise.input.pad_is_down(k) else vise.input.is_down(k))
+        local down = k ~= "off" and (if c.key == "pad" then input.pad_is_down(k) else input.is_down(k))
         if not down then
             held[k] = nil
         elseif first then
@@ -2030,7 +2088,7 @@ local function update_swept()
 end
 
 local function moving(): boolean
-    local i = vise.input
+    local i = input
     return i.is_down("W") or i.is_down("A") or i.is_down("S") or i.is_down("D") or math.abs(i.pad_axis("LX")) + math.abs(i.pad_axis("LY")) > 0.3
 end
 
@@ -2154,7 +2212,7 @@ end
 -- Sample camera-relative input once. The normalized vector, rather
 -- than the choice of pose, determines travel and obstruction checks.
 function Dive.direction(yaw: number): (string,number,number,number)
-    local i=vise.input
+    local i=input
     local side=(if i.is_down("D") then 1 else 0)-(if i.is_down("A") then 1 else 0)
     local ahead=(if i.is_down("W") then 1 else 0)-(if i.is_down("S") then 1 else 0)
     if side==0 and ahead==0 then
@@ -3155,11 +3213,11 @@ function Dive.input(ped: string, x: number, y: number, z: number)
         return
     end
     local real = vise.time.clock()
-    local aiming = vise.input.is_down("RMB") or vise.input.pad_is_down("LT")
+    local aiming = input.is_down("RMB") or input.pad_is_down("LT")
     local a = Dive.tap
     if a and (a.ped ~= ped or real-a.at > 0.32) then
         if a.buffer and a.ped==ped and real-a.at<0.50 and able(ped) and not Busy.doing(ped,true)
-            and not vise.input.just_pressed("SPACE") then
+            and not input.just_pressed("SPACE") then
             call("PAD::SET_CONTROL_VALUE_NEXT_FRAME","i32,u32,f32->b",0,Dive.jump,1.0)
         end
         Dive.tap,a=nil,nil
@@ -3168,7 +3226,7 @@ function Dive.input(ped: string, x: number, y: number, z: number)
         call("PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",0,Dive.jump,false)
         call("PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",0,Dive.roll,false)
     end
-    if vise.input.just_pressed("SPACE") and not Dive.pending then
+    if input.just_pressed("SPACE") and not Dive.pending then
         if not a then
             if (not able(ped) and call("PED::IS_PED_JUMPING","h->b",ped) ~= true) or Busy.doing(ped,true) then return end
             local hit,_,gz,up = probe(x,y,z+0.10,x,y,z-1.8,ped)
@@ -3311,7 +3369,7 @@ function Dive.input(ped: string, x: number, y: number, z: number)
     if prior and prior.ped==ped then
         d.lastGun,d.nextShot=prior.gun,prior.at+Gun.interval(prior.gun)
     end
-    if vise.input.just_pressed("LMB") or vise.input.pad_just_pressed("RT") then
+    if input.just_pressed("LMB") or input.pad_just_pressed("RT") then
         d.pressGun,d.pressUntil=call("WEAPON::GET_SELECTED_PED_WEAPON","h->u32",ped),real+0.11
         slide.shot_at=now()
     end
@@ -4316,7 +4374,7 @@ local function sprint_on(ped: string, c: any)
     end
     local v = math.sqrt(vx * vx + vy * vy)
     local goal = c.v * (1 - math.max(age - 0.4, 0) * 0.35) -- lets go bit by bit: no jolt where the game runs slower than that
-    if age > 1.2 or not moving() or slide or vise.input.is_down("RMB") or vise.input.pad_is_down("LT")
+    if age > 1.2 or not moving() or slide or input.is_down("RMB") or input.pad_is_down("LT")
         or not able(ped) or Gait.reversing(c.dx,c.dy) then
         carry = nil
         Gait.free()
@@ -4351,10 +4409,10 @@ local function update(ped: string, s: Slide, x: number, y: number, z: number, dt
         end
     end
     s.x, s.y, s.z = x, y, z
-    local aiming = vise.input.is_down("RMB") or vise.input.pad_is_down("LT")
+    local aiming = input.is_down("RMB") or input.pad_is_down("LT")
     local free = cfg.aim and armed(ped)
-    if vise.input.is_down("LMB") or vise.input.pad_is_down("RT") or
-        (s.dive and (vise.input.just_pressed("LMB") or vise.input.pad_just_pressed("RT"))) then
+    if input.is_down("LMB") or input.pad_is_down("RT") or
+        (s.dive and (input.just_pressed("LMB") or input.pad_just_pressed("RT"))) then
         s.shot_at = now()
     end
     s.dot = free
@@ -4703,7 +4761,7 @@ function Pad.tell()
         return
     end
     Pad.next = now() + 1
-    local i: any = vise.input
+    local i: any = input
     if type(i.pad_connected) ~= "function" then
         if Pad.seen ~= "old" then
             Pad.seen = "old"
@@ -4721,7 +4779,7 @@ function Pad.tell()
     local seen = if ask(i.pad_connected) == "true" then string.format("%s (%s, read through %s)", ask(i.pad_name), ask(i.pad_type), ask(i.pad_backend)) else "none"
     if seen ~= Pad.seen then
         Pad.seen = seen
-        vise.log(if seen == "none" then "slide: VISE sees no controller; slide button " .. Pad.button()
+        vise.log(if seen == "none" then "slide: VISE sees no controller, so the game is asked for its own controls; slide button " .. Pad.button()
             else "slide: controller seen: " .. seen .. "; slide button " .. Pad.button())
     end
 end
@@ -4732,6 +4790,7 @@ vise.on_tick(function(dt: number)
         dt = frame
     end
     clock += dt
+    input.poll()
     -- Poll while disabled so users can turn the mod back on.
     if Pad.bridge and not pcall(Pad.poll) then
         Pad.bridge=nil
@@ -4769,13 +4828,13 @@ vise.on_tick(function(dt: number)
     Focus.calm()
     Focus.pay(ped)
     Pad.tell()
-    local padPress = cfg.slides and cfg.pad ~= "off" and vise.input.pad_just_pressed(cfg.pad)
-    local pressed = cfg.slides and (vise.input.just_pressed(cfg.key) or padPress)
+    local padPress = cfg.slides and cfg.pad ~= "off" and input.pad_just_pressed(cfg.pad)
+    local pressed = cfg.slides and (input.just_pressed(cfg.key) or padPress)
     Pick.look()
     if Pick.on then
         pressed = false
     end
-    if not slide and vise.input.just_pressed("LMB") and not armed(ped) then
+    if not slide and input.just_pressed("LMB") and not armed(ped) then
         Busy.hit = now() -- a punch: the game takes a moment to begin it
     end
     local s = slide
